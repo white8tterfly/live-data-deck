@@ -3056,7 +3056,9 @@ $('#thSections').addEventListener('click', (e) => {
 });
 
 // 配色预设（仅覆盖 12 个颜色，字体/排版/开关保持当前编辑态）
-$('.th-toolbar').addEventListener('click', (e) => {
+// 弹幕样式与战报样式各有一个 .th-toolbar，必须逐个绑定：只取第一个会把监听
+// 挂到弹幕面板上，战报样式的预设按钮点了没反应。
+$$('.th-toolbar').forEach((bar) => bar.addEventListener('click', (e) => {
   const b = e.target.closest('[data-th-preset]');
   if (!b || !thData) return;
   const preset = thData.presets[b.dataset.thPreset];
@@ -3069,7 +3071,7 @@ $('.th-toolbar').addEventListener('click', (e) => {
     inp.classList.remove('bad');
   });
   toast(`已套用${b.dataset.thPreset === 'light' ? '浅色' : '深色'}配色，确认后点击「保存样式」`, 'ok');
-});
+}));
 
 $('#btnThSave').addEventListener('click', async () => {
   if ($$('#thColors .th-hex.bad').length) {
