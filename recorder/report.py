@@ -459,10 +459,19 @@ def _sec_pop(img, d, s, th, pal, fonts, x, y, w):
     pop_h = 400 if th.orientation == "landscape" else 300
     _panel(d, img, x, y, w, pop_h, pal)
     f_h2 = fonts.get(20, bold=True)
-    d.text((x + 20, y + 16), "观看人气曲线", font=f_h2, fill=pal.text)
-    d.text((x + 20 + _text_w(d, "观看人气曲线", f_h2) + 12, y + 22),
-           "25 秒粒度 · B站平台人气值（非真实独立人数）",
-           font=fonts.get(13), fill=pal.text3)
+    title = "观看人气曲线"
+    d.text((x + 20, y + 16), title, font=f_h2, fill=pal.text)
+    # 说明文字跟在标题右侧，可用宽度按面板剩余空间算。自定义字体或大字号下
+    # 先逐号缩小，缩到最小还放不下就截断加省略号，不能压到面板右边框。
+    sub = "25 秒粒度 · B站平台人气值（非真实独立人数）"
+    sub_x = x + 20 + _text_w(d, title, f_h2) + 12
+    sub_max = max(24, x + w - 20 - sub_x)
+    f_sub, _ = _fit_font(d, sub, fonts, 13, sub_max, min_size=9)
+    if _text_w(d, sub, f_sub) > sub_max:
+        while len(sub) > 1 and _text_w(d, sub + "…", f_sub) > sub_max:
+            sub = sub[:-1]
+        sub += "…"
+    d.text((sub_x, y + 22), sub, font=f_sub, fill=pal.text3)
     if s["has_pop"]:
         _draw_pop_curve(d, s, x + 24, y + 64, w - 48, pop_h - 96, pal, fonts)
     else:
@@ -671,14 +680,17 @@ def _draw_pop_curve(d, s, x, y, w, h, pal: Palette, fonts: FontResolver):
         ymin, ymax, step = _nice_bounds(0, max(vhi, 1) * 1.03)
         truncated = False
 
-    # 网格 + Y 轴刻度
+    # 网格 + Y 轴刻度。标签右对齐排在折线左侧，先按最宽刻度量出轴宽，
+    # 再把绘图区整体右移，否则「10.8万」这类长刻度会压出面板左边框。
     f = fonts.get(12)
     ticks = int(round((ymax - ymin) / step))
-    for i in range(ticks + 1):
-        val = ymin + step * i
-        gy = y + h - (val - ymin) / (ymax - ymin) * h
+    labels = [_fmt_axis(ymin + step * i) for i in range(ticks + 1)]
+    axis_w = max(d.textlength(t, font=f) for t in labels) + 10
+    x += axis_w
+    w = max(1, w - axis_w)
+    for i, label in enumerate(labels):
+        gy = y + h - (step * i) / (ymax - ymin) * h
         d.line([x, gy, x + w, gy], fill=pal.border, width=1)
-        label = _fmt_axis(val)
         d.text((x - 6 - d.textlength(label, font=f), gy - 8),
                label, font=f, fill=pal.text3)
 
