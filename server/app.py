@@ -31,6 +31,7 @@ from recorder import llm_analyze as llm_mod
 from recorder import media as media_mod
 from recorder import onboarding_demo as onboarding_mod
 from recorder import report as report_mod
+from recorder import updater as updater_mod
 from recorder import video_recorder as vr_mod
 from recorder import bili_login as bili_login_mod
 from recorder import danmaku_style as ds_mod
@@ -80,6 +81,8 @@ def create_app() -> FastAPI:
                 mgr.settings.video_path())
         await mgr.start()
         app.state.mgr = mgr
+        # 每天最多一次的静默更新检查；失败不影响服务，也不阻塞启动
+        updater_mod.start_auto_check()
         try:
             yield
         finally:
@@ -194,6 +197,46 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail=str(e))
         except llm_mod.LLMRuntimeError as e:
             return {"ok": False, "message": str(e)}
+
+    # 在线更新
+    @app.get("/api/update/status")
+    async def update_status():
+        """更新状态只读本地缓存，不访问 GitHub，前端可放心轮询。"""
+        return updater_mod.status()
+
+    @app.post("/api/update/check")
+    async def update_check():
+        """手动检查更新，忽略每日节流；网络或限流失败按 502 返回可读提示。"""
+        try:
+            return await asyncio.to_thread(updater_mod.refresh)
+        except updater_mod.UpdateError as e:
+            raise HTTPException(status_code=502, detail=str(e))
+
+    @app.post("/api/update/download")
+    async def update_download():
+        """开始后台下载并校验升级包，立即返回任务状态供前端轮询。"""
+        try:
+            return updater_mod.start_download()
+        except updater_mod.UpdateError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.post("/api/update/apply")
+    async def update_apply():
+        """校验升级包后拉起替换脚本，并触发服务停机让脚本接管文件替换。
+
+        替换脚本依赖 run.py 注册的优雅停机回调；没有该回调（例如被其他
+        ASGI 启动器托管）时不启动脚本，要求用户手动升级，避免脚本空等到超时。
+        """
+        shutdown = getattr(app.state, "request_shutdown", None)
+        if shutdown is None:
+            raise HTTPException(status_code=400,
+                                detail="当前启动方式不支持自动重启，请手动关闭程序后重新打开")
+        try:
+            result = updater_mod.apply_update()
+        except updater_mod.UpdateError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        shutdown()
+        return result
 
     # 房间管理
     def _target_payload(t) -> dict:

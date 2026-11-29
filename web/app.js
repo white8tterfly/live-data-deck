@@ -33,6 +33,10 @@ const state = {
   exportTimer: null, // 弹幕版导出进度轮询句柄
 };
 
+/* 在线更新面板的页面级状态。提前声明，设置页恢复上次标签时会先于下方代码执行。 */
+const upd = { last: null, notified: false, timer: null, pendingApply: false };
+const VER_TITLE = '本工具为独立开源项目，与哔哩哔哩（B站/bilibili）无任何隶属、合作或背书关系；点击查看更新';
+
 /* 工具 */
 /* 数值 / 时间 / 大小 / HTML 转义格式化助手 */
 const fmt = {
@@ -179,7 +183,11 @@ function showView(name) {
   }
   if (name === 'analysis') initAnalysisView();
   if (name === 'logs') renderLogs(true);
-  if (name === 'settings') { fillSettings(); loadCared(); loadTheme(); loadDs(); }
+  if (name === 'settings') {
+    fillSettings(); loadCared(); loadTheme(); loadDs();
+    const about = document.querySelector('.settings-tabpanel[data-panel="about"]');
+    if (about && about.classList.contains('active')) loadUpdateStatus({ silent: true });
+  }
   else stopDsPreview();   // 离开设置页：停掉弹幕预览定时器，避免在不可见面板中空转
 }
 
@@ -230,6 +238,8 @@ function connectWS() {
     wsBackoff = 1000;
     $('#wsDot').className = 'ws-dot on';
     $('#wsText').textContent = '实时已连接';
+    /* 升级重启后重连时顺带刷新一次版本与更新状态 */
+    loadUpdateStatus({ silent: true });
   };
   ws.onmessage = (ev) => {
     const evt = JSON.parse(ev.data);
@@ -2574,7 +2584,7 @@ document.addEventListener('click', async (e) => {
 
 /* 设置 */
 /* 设置页子标签 */
-const SETTINGS_TABS = ['base', 'video', 'ds', 'ai', 'cared', 'theme'];
+const SETTINGS_TABS = ['base', 'video', 'ds', 'ai', 'cared', 'theme', 'about'];
 const SETTINGS_TAB_HINT = {
   base: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
   video: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
@@ -2582,6 +2592,7 @@ const SETTINGS_TAB_HINT = {
   ai: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
   cared: '关心名单即时保存，与上方的统一保存无关',
   theme: '战报样式在本页独立保存，与上方的统一保存无关',
+  about: '更新检查只访问 GitHub 公开的版本信息；升级包必须通过 SHA256 校验才会安装',
 };
 /* 弹幕样式实时预览的运行状态（var 声明避免本 IIFE 执行时的 TDZ 问题） */
 var dsTimer = null, dsLanes = [], dsLanesN = 0, dsBoxW = 0, dsBoxH = 0;
@@ -2596,6 +2607,7 @@ function switchSettingsTab(tab) {
   if (typeof startDsPreview === 'function' && typeof stopDsPreview === 'function') {
     if (tab === 'ds') startDsPreview(); else stopDsPreview();
   }
+  if (tab === 'about') loadUpdateStatus({ silent: true });
   try { localStorage.setItem('ldd-settings-tab', tab); } catch (e) { /* ignore */ }
 }
 $$('#settingsTabs .st-tab').forEach((b) =>
@@ -2728,6 +2740,223 @@ $('#btnSaveSettings').addEventListener('click', saveSettings);
 $('#btnDiscardSettings').addEventListener('click', () => {
   fillSettings();
   toast('已放弃未保存的修改', 'ok');
+});
+
+/* 在线更新：状态展示、检查、下载进度与升级确认。
+   服务端只返回缓存结果与任务状态，真正访问 GitHub 的动作都在「检查」接口里。 */
+
+function updCheckedText(ts) {
+  if (!ts) return '尚未检查';
+  return '上次检查：' + new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false });
+}
+
+function setUpgradeBadge(on) {
+  const dot = $('#verDot');
+  if (dot) dot.hidden = !on;
+  const badge = $('#verBadge');
+  if (badge) badge.title = on ? '发现新版本，点击查看并升级' : VER_TITLE;
+}
+
+/* 渲染更新面板；只改文本与显隐，发布说明一律用 textContent 防注入 */
+function renderUpdate(st) {
+  if (!st) return;
+  upd.last = st;
+  const job = st.job || {};
+  const latest = st.latest;
+  const busy = job.state === 'downloading' || job.state === 'verifying' || job.state === 'applying';
+
+  $('#updCurrent').textContent = 'v' + st.current;
+  $('#updLatest').textContent = latest ? 'v' + latest.version : '—';
+  $('#updCheckedAt').textContent = updCheckedText(st.last_check_at);
+
+  $('#btnCheckUpdate').disabled = !!st.checking || busy;
+  $('#btnCheckUpdate').textContent = st.checking ? '检查中…' : '检查更新';
+
+  let text = '尚未检查';
+  let hint = '';
+  if (!st.auto_supported) {
+    hint = st.frozen
+      ? '当前系统不支持自动替换，请点到发布页手动下载。'
+      : '源码运行只支持检查更新；使用绿色版可以一键下载、替换并重启。';
+  }
+  if (job.state === 'downloading') {
+    text = `正在下载升级包 ${job.progress || 0}%`;
+  } else if (job.state === 'verifying') {
+    text = '正在校验升级包…';
+  } else if (job.state === 'ready') {
+    text = '升级包已下载并通过校验';
+  } else if (job.state === 'applying') {
+    text = '正在退出并替换文件…';
+  } else if (job.state === 'error') {
+    text = '升级失败';
+    hint = job.error || hint;
+  } else if (st.checking) {
+    text = '正在检查…';
+  } else if (st.has_update) {
+    text = latest ? `发现新版本 v${latest.version}` : '发现新版本';
+  } else if (st.last_check_at) {
+    text = '已是最新版本';
+  }
+  if (st.has_update && !st.upgradable && !hint) {
+    hint = '该版本缺少 Windows 安装包或 SHA256 校验值，请到发布页手动下载。';
+  }
+  const stateEl = $('#updState');
+  stateEl.textContent = text;
+  stateEl.className = 'upd-state' + (st.has_update ? ' has-update' : '')
+    + (job.state === 'error' ? ' err' : '');
+  $('#updHint').textContent = hint;
+
+  const progress = $('#updProgress');
+  if (job.state === 'downloading' || job.state === 'verifying') {
+    progress.hidden = false;
+    $('#updBar').style.width = (job.progress || 0) + '%';
+    $('#updProgressText').textContent = job.state === 'verifying'
+      ? '下载完成，正在校验完整性…'
+      : `${fmt.size(job.received)} / ${job.total ? fmt.size(job.total) : '未知大小'}`;
+  } else {
+    progress.hidden = true;
+    $('#updBar').style.width = '0%';
+  }
+
+  const notes = $('#updNotes');
+  if (latest && latest.notes) {
+    notes.hidden = false;
+    $('#updNotesBody').textContent = latest.notes;
+  } else {
+    notes.hidden = true;
+  }
+
+  const canUpgrade = st.auto_supported && st.has_update
+    && (job.state === 'ready' || (st.upgradable && !busy));
+  const btn = $('#btnUpgrade');
+  btn.disabled = !canUpgrade;
+  btn.textContent = job.state === 'ready' ? '立即升级（已下载）' : '立即升级';
+
+  setUpgradeBadge(!!st.has_update);
+  if (st.has_update && latest && !upd.notified) {
+    upd.notified = true;
+    toast(`发现新版本 v${latest.version}，可在设置 → 关于与更新中升级`, 'ok', 5200);
+  }
+}
+
+async function loadUpdateStatus(opts = {}) {
+  try {
+    const st = await api('/api/update/status');
+    renderUpdate(st);
+    return st;
+  } catch (e) {
+    if (!opts.silent) toast(`获取更新状态失败：${e.message}`, 'err');
+    return null;
+  }
+}
+
+/* 轮询检查 / 下载进度；用户确认升级后在包就绪时自动进入替换步骤 */
+function pollUpdate() {
+  clearTimeout(upd.timer);
+  upd.timer = setTimeout(async () => {
+    const st = await loadUpdateStatus({ silent: true });
+    if (!st) return;
+    const job = st.job || {};
+    if (job.state === 'ready' && upd.pendingApply) {
+      applyUpgrade();
+      return;
+    }
+    if (st.checking || job.state === 'downloading' || job.state === 'verifying') pollUpdate();
+  }, 1000);
+}
+
+async function checkUpdate() {
+  const btn = $('#btnCheckUpdate');
+  btn.disabled = true;
+  btn.textContent = '检查中…';
+  try {
+    const st = await api('/api/update/check', { method: 'POST' });
+    renderUpdate(st);
+    toast(st.has_update && st.latest
+      ? `发现新版本 v${st.latest.version}` : '已是最新版本', 'ok', 2600);
+  } catch (e) {
+    toast(e.message, 'err', 5200);
+    const st = await loadUpdateStatus({ silent: true });
+    if (st && st.checking) pollUpdate();
+  }
+}
+
+async function applyUpgrade() {
+  upd.pendingApply = false;
+  try {
+    await api('/api/update/apply', { method: 'POST' });
+    $('#updState').textContent = '正在退出并替换文件…';
+    $('#updProgress').hidden = false;
+    $('#updBar').style.width = '100%';
+    $('#updProgressText').textContent = '程序会自动重启，页面将自动重连';
+    $('#btnCheckUpdate').disabled = true;
+    $('#btnUpgrade').disabled = true;
+    toast('升级包已就绪，程序正在重启', 'ok', 6000);
+  } catch (e) {
+    toast(e.message, 'err', 6000);
+    $('#updHint').textContent = e.message;
+    upd.pendingApply = false;
+    loadUpdateStatus({ silent: true });
+  }
+}
+
+async function startUpgrade() {
+  const st = upd.last;
+  if (!st || !st.has_update) return;
+  if (!st.auto_supported) {
+    toast('当前运行方式不支持自动升级，请到发布页手动下载', 'err', 5000);
+    return;
+  }
+  if (!st.upgradable) {
+    window.open(st.releases_page || '#', '_blank', 'noopener');
+    return;
+  }
+  const version = st.latest ? st.latest.version : '';
+  if (!confirm(`将下载并安装 v${version}。升级会停止所有录制，程序退出后自动重启，配置与录制数据保留。确定继续吗？`)) {
+    return;
+  }
+  upd.pendingApply = true;
+  $('#btnUpgrade').disabled = true;
+  try {
+    if (!st.job || st.job.state !== 'ready') {
+      await api('/api/update/download', { method: 'POST' });
+      await loadUpdateStatus({ silent: true });
+      pollUpdate();
+    } else {
+      applyUpgrade();
+    }
+  } catch (e) {
+    upd.pendingApply = false;
+    toast(e.message, 'err', 6000);
+    $('#updHint').textContent = e.message;
+    loadUpdateStatus({ silent: true });
+  }
+}
+
+$('#btnCheckUpdate').addEventListener('click', checkUpdate);
+$('#btnUpgrade').addEventListener('click', startUpgrade);
+$('#btnOpenRelease').addEventListener('click', async () => {
+  const st = upd.last || await loadUpdateStatus({ silent: true });
+  const url = (st && ((st.latest && st.latest.html_url) || st.releases_page)) || '#';
+  window.open(url, '_blank', 'noopener');
+});
+
+/* 侧栏版本号：点击进入关于与更新；有新版本时显示提示点 */
+(function initVersionBadge() {
+  const badge = $('#verBadge');
+  if (!badge) return;
+  const open = () => { navTo('settings'); switchSettingsTab('about'); };
+  badge.addEventListener('click', open);
+  badge.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+  });
+})();
+
+/* 页面加载即取一次缓存状态；启动静默检查还在进行时自动轮询到出结果 */
+loadUpdateStatus({ silent: true }).then((st) => {
+  if (st && (st.checking || ['downloading', 'verifying'].includes((st.job || {}).state))) {
+    pollUpdate();
+  }
 });
 
 $('#toggleSess').addEventListener('click', () => {

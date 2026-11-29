@@ -369,7 +369,53 @@ body {
 .ws-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
 .ws-dot.on { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
 .ws-dot.off { background: var(--danger); }
-.version { margin-left: auto; }
+.version {
+  margin-left: auto; cursor: pointer; display: inline-flex; align-items: center;
+  gap: 5px; border-radius: 6px; outline-offset: 2px;
+}
+.version:hover { color: var(--text-2); }
+.ver-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--primary); box-shadow: 0 0 6px var(--primary);
+}
+
+/* 设置 · 关于与更新 */
+.upd-head {
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: var(--space-4); margin: var(--space-2) 0 var(--space-3);
+}
+.upd-ver { display: flex; flex-direction: column; gap: 2px; min-width: 112px; }
+.upd-label { font-size: 12px; color: var(--text-3); }
+.upd-ver b { font-family: var(--mono); font-size: 18px; font-weight: 600; color: var(--text); }
+.upd-state {
+  margin-left: auto; padding: 3px 10px; border-radius: 999px;
+  border: 1px solid var(--border-soft); background: var(--panel-2);
+  font-size: 12px; color: var(--text-3);
+}
+.upd-state.has-update {
+  border-color: var(--primary); background: var(--primary-lo); color: var(--primary-hi);
+}
+.upd-state.err { border-color: var(--danger); background: transparent; color: var(--danger-hi); }
+.upd-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.upd-progress { margin-top: var(--space-3); }
+.upd-bar { height: 8px; border-radius: 999px; background: var(--panel-2); overflow: hidden; }
+.upd-bar span {
+  display: block; width: 0; height: 100%;
+  background: linear-gradient(90deg, var(--primary), var(--primary-hi));
+  transition: width .25s ease;
+}
+.upd-progress-text { margin-top: 6px; font-size: 12px; color: var(--text-3); }
+.upd-notes {
+  margin-top: var(--space-3); padding: var(--space-3);
+  border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+}
+.upd-notes-title { margin-bottom: 6px; font-size: 12px; color: var(--text-3); }
+.upd-notes-body {
+  margin: 0; max-height: 260px; overflow: auto; white-space: pre-wrap;
+  word-break: break-word; font-family: var(--font); font-size: 13px;
+  line-height: 1.6; color: var(--text-2);
+}
 
 /* 侧栏底部的退出入口：平时低调，悬停才转警示色（控制台隐藏后这是唯一的停机入口） */
 .foot-quit {

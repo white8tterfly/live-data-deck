@@ -373,6 +373,8 @@ def main() -> None:
         return JSONResponse({"ok": True})
 
     _register_shutdown_route(app, shutdown_endpoint)
+    # 在线升级需要先停掉服务再由外部脚本替换文件，把同一个优雅停机回调交给接口层
+    app.state.request_shutdown = request_shutdown
 
     if getattr(sys, "frozen", False):
         threading.Thread(target=_hide_console_when_started,

@@ -1,0 +1,271 @@
+"""在线更新测试：版本比较、发布信息解析、缓存节流、下载校验与升级接口。
+
+所有用例都不访问外网：GitHub 请求、替换脚本与进程启动全部替换成替身。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+
+import pytest
+
+from recorder import updater
+
+
+def _info(version="9.9.9", sha=None):
+    """造一份与 GitHub 响应同构的发布信息。"""
+    return {
+        "tag": "v" + version,
+        "version": version,
+        "name": "LiveDataDeck " + version,
+        "published_at": "2026-11-29T00:00:00Z",
+        "html_url": "https://github.com/white8tterfly/live-data-deck/releases/tag/v" + version,
+        "notes": "修复若干问题",
+        "asset": {
+            "name": f"LiveDataDeck-{version}-windows-x64.zip",
+            "size": 32,
+            "url": "https://github.com/white8tterfly/live-data-deck/releases/download/"
+                   f"v{version}/LiveDataDeck-{version}-windows-x64.zip",
+        },
+        "sha256": sha or "a" * 64,
+    }
+
+
+@pytest.fixture(autouse=True)
+def reset_updater():
+    """每个用例前重置模块级任务状态，避免下载状态串到下一个用例。"""
+    updater._set_job(state="idle", progress=0, received=0, total=0,
+                     version="", file_name="", message="", error="")
+    updater._checking = False
+    yield
+    updater._set_job(state="idle", progress=0, received=0, total=0,
+                     version="", file_name="", message="", error="")
+    updater._checking = False
+
+
+def _wait_job(state, timeout=5.0):
+    """等后台下载线程进入指定状态，超时直接失败。"""
+    end = time.time() + timeout
+    while time.time() < end:
+        job = updater.get_job()
+        if job["state"] == state:
+            return job
+        time.sleep(0.02)
+    raise AssertionError(f"任务未在 {timeout}s 内进入 {state}：{updater.get_job()}")
+
+
+# 版本与发布信息解析
+
+def test_parse_and_compare_versions():
+    """v 前缀与数字段都能比较，预发布后缀被截断。"""
+    assert updater.parse_version("v1.6.7") == (1, 6, 7)
+    assert updater.parse_version("1.6") == (1, 6)
+    assert updater.parse_version("v1.7.0-beta.1") == (1, 7, 0)
+    assert updater.parse_version("abc") == ()
+    assert updater.is_newer("1.6.7", "1.6.6") is True
+    assert updater.is_newer("1.6.6", "1.6.6") is False
+    assert updater.is_newer("1.6.5", "1.6.6") is False
+    assert updater.is_newer("2.0", "1.9.9") is True
+    assert updater.is_newer("bad", "1.6.6") is False
+
+
+def test_extract_sha256_from_release_body():
+    """正文里的 SHA256 标签与裸十六进制都能识别，大小写统一成小写。"""
+    digest = "01B0323B45A729CB2E29217400BC291F8FBD83081350A02CA8CD2CE1D157855F"
+    assert updater.extract_sha256(f"SHA256：`{digest}`") == digest.lower()
+    assert updater.extract_sha256(digest) == digest.lower()
+    assert updater.extract_sha256("没有校验值") == ""
+
+
+def test_pick_asset_prefers_versioned_windows_zip():
+    """只挑 Windows x64 的 zip；同名多个时优先带目标版本号的。"""
+    assets = [
+        {"name": "source.tar.gz", "browser_download_url": "https://x/a.tar.gz", "size": 1},
+        {"name": "LiveDataDeck-9.9.8-windows-x64.zip",
+         "browser_download_url": "https://x/old.zip", "size": 2},
+        {"name": "LiveDataDeck-9.9.9-windows-x64.zip",
+         "browser_download_url": "https://x/new.zip", "size": 3},
+    ]
+    picked = updater.pick_asset(assets, "9.9.9")
+    assert picked and picked["name"].endswith("9.9.9-windows-x64.zip")
+    assert updater.pick_asset([], "9.9.9") is None
+
+
+# 缓存与节流
+
+def test_status_reports_cached_newer_version(isolated_paths):
+    """缓存里有更高版本时 status 标记 has_update 与 upgradable，且不下发下载地址。"""
+    updater._save_state({"last_check_at": 1000.0, "latest": _info("9.9.9")})
+    st = updater.status()
+    assert st["has_update"] is True
+    assert st["upgradable"] is True
+    assert st["last_check_at"] == 1000.0
+    text = json.dumps(st, ensure_ascii=False)
+    assert "https://github.com/white8tterfly/live-data-deck/releases/download" not in text
+    assert "a" * 64 not in text
+
+
+def test_refresh_writes_cache(monkeypatch, isolated_paths):
+    """手动检查成功后写入最新版本与检查时间。"""
+    monkeypatch.setattr(updater, "check_latest", lambda timeout=15.0: _info("9.9.9"))
+    st = updater.refresh()
+    assert st["has_update"] is True
+    saved = updater._load_state()
+    assert saved["latest"]["version"] == "9.9.9"
+    assert saved["last_check_at"] > 0
+
+
+def test_auto_check_respects_daily_interval(monkeypatch, isolated_paths):
+    """24 小时内不重复请求 GitHub。"""
+    calls = []
+    monkeypatch.setattr(updater, "check_latest",
+                        lambda timeout=15.0: calls.append(1) or _info())
+    updater._save_state({"last_check_at": time.time(), "latest": _info("9.9.9")})
+    updater.start_auto_check()
+    time.sleep(0.15)
+    assert calls == []
+
+
+def test_auto_check_failure_is_silent(monkeypatch, isolated_paths):
+    """启动检查失败不写检查时间，也不抛出异常到调用方。"""
+    def boom(timeout=15.0):
+        raise updater.UpdateError("离线")
+
+    monkeypatch.setattr(updater, "check_latest", boom)
+    updater._save_state({"last_check_at": 0.0, "latest": None})
+    updater.start_auto_check()
+    time.sleep(0.2)
+    assert updater._load_state()["last_check_at"] == 0.0
+
+
+# 下载
+
+class _FakeStream:
+    status_code = 200
+
+    def __init__(self, payload):
+        self.payload = payload
+        self.headers = {"content-length": str(len(payload))}
+
+    def iter_bytes(self, size):
+        for i in range(0, len(self.payload), size):
+            yield self.payload[i:i + size]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _FakeClient:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def stream(self, method, url, headers=None):
+        return _FakeStream(self.payload)
+
+
+def test_download_verifies_sha256(monkeypatch, isolated_paths):
+    """下载内容哈希正确时任务进入 ready，文件落在 config/update。"""
+    payload = b"fake-zip-content" * 100
+    digest = hashlib.sha256(payload).hexdigest()
+    info = _info("9.9.9", sha=digest)
+    info["asset"]["size"] = len(payload)
+    updater._save_state({"last_check_at": 1.0, "latest": info})
+    monkeypatch.setattr(updater, "auto_supported", lambda: True)
+    monkeypatch.setattr(updater.httpx, "Client", lambda **kw: _FakeClient(payload))
+
+    updater.start_download()
+    job = _wait_job("ready")
+    assert job["progress"] == 100
+    target = updater.download_dir() / info["asset"]["name"]
+    assert target.is_file() and target.read_bytes() == payload
+
+
+def test_download_rejects_bad_sha256(monkeypatch, isolated_paths):
+    """哈希不匹配时报错并删除半成品，不进入可升级状态。"""
+    payload = b"corrupted"
+    info = _info("9.9.9", sha="b" * 64)
+    updater._save_state({"last_check_at": 1.0, "latest": info})
+    monkeypatch.setattr(updater, "auto_supported", lambda: True)
+    monkeypatch.setattr(updater.httpx, "Client", lambda **kw: _FakeClient(payload))
+
+    updater.start_download()
+    job = _wait_job("error")
+    assert "校验失败" in job["error"]
+    assert not (updater.download_dir() / info["asset"]["name"]).exists()
+    assert not (updater.download_dir() / (info["asset"]["name"] + ".part")).exists()
+
+
+# 接口
+
+def test_update_status_endpoint(client):
+    """状态接口返回当前版本与发布页地址，不需要访问网络。"""
+    body = client.get("/api/update/status").json()
+    assert body["current"] == updater.app_version
+    assert body["releases_page"].endswith("/releases")
+    assert body["auto_supported"] is False
+
+
+def test_update_check_endpoint(client, monkeypatch):
+    """手动检查走 200 并更新状态；网络错误按 502 返回可读信息。"""
+    monkeypatch.setattr(updater, "check_latest", lambda timeout=15.0: _info("9.9.9"))
+    r = client.post("/api/update/check")
+    assert r.status_code == 200
+    assert r.json()["has_update"] is True
+
+    def boom(timeout=15.0):
+        raise updater.UpdateError("无法连接更新服务")
+
+    monkeypatch.setattr(updater, "check_latest", boom)
+    r = client.post("/api/update/check")
+    assert r.status_code == 502
+    assert "无法连接" in r.json()["detail"]
+
+
+def test_update_download_requires_newer_version(client):
+    """没有更新时下载接口返回 400，不启动后台任务。"""
+    r = client.post("/api/update/download")
+    assert r.status_code == 400
+    assert "最新版本" in r.json()["detail"]
+
+
+def test_update_apply_requires_shutdown_hook(client, monkeypatch):
+    """缺少优雅停机回调时不启动替换脚本，返回 400。"""
+    monkeypatch.setattr(updater, "auto_supported", lambda: True)
+    updater._set_job(state="ready", progress=100)
+    r = client.post("/api/update/apply")
+    assert r.status_code == 400
+    assert "不支持自动重启" in r.json()["detail"]
+
+
+def test_update_apply_spawns_and_shutdowns(client, monkeypatch, isolated_paths):
+    """升级包校验通过后拉起替换脚本，并调用服务停机回调。"""
+    payload = b"zip-bytes"
+    digest = hashlib.sha256(payload).hexdigest()
+    info = _info("9.9.9", sha=digest)
+    target = updater.download_dir() / info["asset"]["name"]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(payload)
+    updater._save_state({"last_check_at": 1.0, "latest": info})
+    updater._set_job(state="ready", progress=100, version="9.9.9")
+
+    spawned, stopped = [], []
+    monkeypatch.setattr(updater, "auto_supported", lambda: True)
+    monkeypatch.setattr(updater, "_probe_writable", lambda folder: None)
+    monkeypatch.setattr(updater.subprocess, "Popen",
+                        lambda cmd, **kw: spawned.append(cmd))
+    client.app.state.request_shutdown = lambda: stopped.append(1)
+
+    r = client.post("/api/update/apply")
+    assert r.status_code == 200
+    assert spawned and stopped
+    assert updater.get_job()["state"] == "applying"

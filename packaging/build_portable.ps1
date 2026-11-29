@@ -87,3 +87,6 @@ try {
 
 Write-Host "[5/5] 完成。发布前请务必：解压 zip 到临时目录，启动 exe 验证首页与 /api/state。" -ForegroundColor Yellow
 Write-Host $zip
+# 在线升级依赖 Release 正文里的 SHA256，这里直接算好方便粘贴，避免手抄出错
+$sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
+Write-Host "SHA256：$sha" -ForegroundColor Green
