@@ -8,8 +8,10 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from dataclasses import replace
+from datetime import datetime
 
 import httpx
 
@@ -23,6 +25,14 @@ from .theme import ThemeStore
 SNAPSHOT_INTERVAL = 5
 START_STAGGER_SEC = 2.5     # 错峰启动，避免多房间同秒握手触发账号级风控
 WATCHDOG_POLL_SEC = 60
+_INVALID_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+AUTO_REPORT_SETTLE_SEC = 2   # 下播后稍等，确保最后几条写入与 WS 关闭完成再读文件
+
+
+def _safe_filename_part(text: str) -> str:
+    """把主播名变成 Windows 可用的文件名片段；非法字符换下划线并截断。"""
+    s = _INVALID_FILENAME_CHARS.sub("_", str(text or "")).strip().rstrip(".")
+    return s[:60]
 
 
 class RecorderManager:
@@ -39,6 +49,7 @@ class RecorderManager:
         self._snapshot_task: asyncio.Task | None = None
         self._idle_task: asyncio.Task | None = None
         self._bg_stagger: set[asyncio.Task] = set()
+        self._bg_reports: set[asyncio.Task] = set()
         self.started_at = 0.0
 
     # 生命周期
@@ -222,7 +233,8 @@ class RecorderManager:
         snap = replace(self.settings)
         task = asyncio.create_task(
             record_room(rt, snap, self.bus,
-                        video_enabled=lambda: self.settings.video_enabled),
+                        video_enabled=lambda: self.settings.video_enabled,
+                        on_live_end=self._schedule_auto_report),
             name=f"record-{room_id}")
         self.tasks[room_id] = task
         self.bus.emit("room_state", rt.snapshot())
@@ -237,6 +249,60 @@ class RecorderManager:
                              room_id)
 
         task.add_done_callback(_on_done)
+
+    # 自动战报
+    def _schedule_auto_report(self, rt: RoomRuntime, fname: str) -> None:
+        """自然下播回调：开关实时开启时起一个后台任务生成战报。
+
+        由录制协程的消息处理同步调用，这里只做一次轻量判断与建任务，
+        真正的读文件 / 渲染放线程池，避免卡住 WS 收尾。
+        """
+        if not self.settings.auto_report:
+            return
+        task = asyncio.create_task(self._generate_auto_report(rt, fname))
+        self._bg_reports.add(task)
+        task.add_done_callback(self._bg_reports.discard)
+
+    async def _generate_auto_report(self, rt: RoomRuntime, fname: str) -> None:
+        """把当天录制文件渲染成 PNG 存到战报目录；任何失败只写日志不抛。"""
+        src = self.settings.records_dir / rt.vup / fname
+        # 稍等再读：让最后几条消息落盘、WS 关闭完成，避免读到半行/漏尾
+        await asyncio.sleep(AUTO_REPORT_SETTLE_SEC)
+        try:
+            size = src.stat().st_size
+        except OSError:
+            size = 0
+        if size <= 0:
+            self.bus.log("warning",
+                         f"[{rt.vup}] 自动战报跳过：录制文件不存在或为空"
+                         f"（{src}）", rt.room_id)
+            return
+        out_dir = self.settings.report_path()
+        safe_vup = _safe_filename_part(rt.vup) or f"room_{rt.room_id}"
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out = out_dir / f"report_{safe_vup}_{stamp}.png"
+        n = 2
+        while out.exists():
+            out = out_dir / f"report_{safe_vup}_{stamp}_{n}.png"
+            n += 1
+
+        theme = self.theme_store.theme
+
+        def gen() -> None:
+            # 延迟导入：战报依赖 Pillow，且与录制主链路解耦
+            from . import report as report_mod
+            s = report_mod.summarize_file(src)
+            report_mod.enrich_online(s, self.settings.effective_sessdata())
+            report_mod.render_png(s, out_path=out, theme=theme)
+
+        try:
+            await asyncio.to_thread(gen)
+        except Exception as e:
+            self.bus.log("warning",
+                         f"[{rt.vup}] 自动战报生成失败："
+                         f"{type(e).__name__}: {str(e)[:120]}", rt.room_id)
+            return
+        self.bus.log("info", f"[{rt.vup}] 战报已自动生成：{out}", rt.room_id)
 
     async def stop_room(self, room_id: int) -> None:
         """取消并等待房间任务退出；任务不存在时静默返回。"""

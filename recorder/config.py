@@ -34,11 +34,11 @@ ENV_FILE = ROOT_DIR / ".env"
 _BOOL_FIELDS = ("record_sc", "record_gifts", "filter_pure_emoticon",
                 "record_moderation",
                 "anonymize", "sanitize_text", "auto_start", "video_enabled",
-                "llm_auto_analyze")
+                "llm_auto_analyze", "auto_report")
 _INT_FIELDS = ("offline_poll_sec", "idle_stop_minutes",
                "video_qn", "video_min_free_gb")
 _STR_FIELDS = ("anon_salt", "data_dir", "records_subdir", "weak_subdir",
-               "video_subdir", "video_dir", "log_dir")
+               "video_subdir", "video_dir", "log_dir", "report_dir")
 # AI 配置字符串字段单独成组：不参与目录名校验，仅做存取
 _LLM_STR_FIELDS = ("llm_base_url", "llm_api_key", "llm_model", "llm_mode")
 
@@ -137,6 +137,9 @@ class Settings:
     video_dir: str = ""
     # 运行日志目录：空串=数据目录下 logs/；非空=独立路径（支持 ~ 展开）
     log_dir: str = ""
+    # 战报输出：下播后自动生成 PNG 开关（默认关）+ 保存目录（空=数据目录下 reports/）
+    auto_report: bool = False
+    report_dir: str = ""
     # 录制开关
     record_sc: bool = True               # SC（醒目留言）事件，默认录
     record_gifts: bool = False           # 礼物事件（默认不录，信息密度低）
@@ -198,6 +201,17 @@ class Settings:
             return Path(custom).expanduser()
         return self.data_path() / "logs"
 
+    def report_path(self) -> Path:
+        """自动战报落盘目录。
+
+        - report_dir 非空：独立目录（支持 ~ 展开），可指向其他盘
+        - 为空：数据目录 / reports（向后兼容，首次生成时自动创建）
+        """
+        custom = self.report_dir.strip()
+        if custom:
+            return Path(custom).expanduser()
+        return self.data_path() / "reports"
+
     def effective_sessdata(self) -> str:
         """环境变量 SESSDATA 优先（兼容 .env / 系统环境变量用法）。"""
         return os.environ.get("SESSDATA", "").strip() or self.sessdata.strip()
@@ -224,6 +238,7 @@ class Settings:
         d["data_dir_effective"] = str(self.data_path())
         d["video_dir_effective"] = str(self.video_path())
         d["log_dir_effective"] = str(self.log_path())
+        d["report_dir_effective"] = str(self.report_path())
         return d
 
 
@@ -335,6 +350,8 @@ class SettingsStore:
             s.video_dir = str(patch["video_dir"]).strip().strip('"').strip()
         if patch.get("log_dir") is not None:
             s.log_dir = str(patch["log_dir"]).strip().strip('"').strip()
+        if patch.get("report_dir") is not None:
+            s.report_dir = str(patch["report_dir"]).strip().strip('"').strip()
         for k in ("records_subdir", "weak_subdir", "video_subdir"):
             if patch.get(k) is not None:
                 v = str(patch[k]).strip().replace("\\", "/").strip("/")
@@ -367,7 +384,8 @@ class SettingsStore:
         # 输出目录合法性：数据目录 + 视频/日志自定义目录（可能指向别的盘，必须可创建/可写）
         for label, p in (("数据目录", s.data_path()),
                          ("视频保存目录", s.video_path()),
-                         ("日志保存目录", s.log_path())):
+                         ("日志保存目录", s.log_path()),
+                         ("战报保存目录", s.report_path())):
             try:
                 p.mkdir(parents=True, exist_ok=True)
                 test_file = p / ".write_test"

@@ -735,6 +735,21 @@ def create_app() -> FastAPI:
         return Response(content=png, media_type="image/png",
                         headers={"Cache-Control": "no-store"})
 
+    @app.post("/api/report/open-folder")
+    async def open_report_folder():
+        """打开自动战报保存目录。路径由服务端配置派生，不接受前端传参。"""
+        target = mgr().settings.report_path().resolve()
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise HTTPException(status_code=500, detail=f"战报目录无法创建：{e}")
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                None, _reveal_in_os, target)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise HTTPException(status_code=500, detail=f"无法打开文件管理器：{e}")
+        return {"ok": True, "path": str(target)}
+
     @app.post("/api/dedup/run-batch")
     async def dedup_run_batch(body: DedupBatchIn):
         """批量去重（逐个另存 .dedup.jsonl），返回各文件结果与移除总数。"""

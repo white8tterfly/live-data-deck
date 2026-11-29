@@ -2570,6 +2570,7 @@ const EFF_PATH_API = {
   data: '/api/data/open-folder',
   logs: '/api/logs/open-folder',
   video: '/api/videos/open-folder',
+  report: '/api/report/open-folder',
 };
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('.eff-path');
@@ -2591,7 +2592,7 @@ const SETTINGS_TAB_HINT = {
   ds: '弹幕样式在本页独立即时保存，与上方的统一保存无关',
   ai: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
   cared: '关心名单即时保存，与上方的统一保存无关',
-  theme: '战报样式在本页独立保存，与上方的统一保存无关',
+  theme: '自动战报随页面底部统一保存；战报样式在本页独立保存，与统一保存无关',
   about: '更新检查只访问 GitHub 公开的版本信息；升级包必须通过 SHA256 校验才会安装',
 };
 /* 弹幕样式实时预览的运行状态（var 声明避免本 IIFE 执行时的 TDZ 问题） */
@@ -2632,6 +2633,9 @@ function fillSettings() {
   $('#dataDirEff').textContent = s.data_dir_effective || '—';
   $('#setLogDir').value = s.log_dir || '';
   updateLogDirEff();
+  $('#swAutoReport').checked = !!s.auto_report;
+  $('#setReportDir').value = s.report_dir || '';
+  updateReportDirEff();
   $('#swSc').checked = s.record_sc !== false;
   $('#swGifts').checked = !!s.record_gifts;
   $('#swEmoticon').checked = s.filter_pure_emoticon !== false;
@@ -2675,6 +2679,7 @@ function setSettingsDirty(v) {
 }
 
 const SETTINGS_FIELDS = ['#setSess', '#setSalt', '#setDataDir', '#setLogDir',
+  '#swAutoReport', '#setReportDir',
   '#swSc', '#swGifts', '#swEmoticon', '#swModeration', '#swAnon', '#swSanitize', '#swAutoStart',
   '#setPoll', '#setIdle',
   '#swVideoEnabled', '#setVideoQn', '#setVideoMinFree', '#setVideoDir',
@@ -2696,6 +2701,8 @@ function collectSettingsPatch() {
     anon_salt: $('#setSalt').value.trim(),
     data_dir: $('#setDataDir').value.trim(),
     log_dir: $('#setLogDir').value.trim(),
+    auto_report: $('#swAutoReport').checked,
+    report_dir: $('#setReportDir').value.trim(),
     record_sc: $('#swSc').checked,
     record_gifts: $('#swGifts').checked,
     filter_pure_emoticon: $('#swEmoticon').checked,
@@ -3118,11 +3125,20 @@ function updateLogDirEff() {
   $('#logDirEff').textContent = custom || `${dataBase}\\logs`;
 }
 $('#setLogDir').addEventListener('input', updateLogDirEff);
+/* 战报目录留空=数据目录/reports；与数据目录输入联动预览 */
+function updateReportDirEff() {
+  const custom = $('#setReportDir').value.trim().replace(/^"|"$/g, '');
+  const dataBase = $('#setDataDir').value.trim().replace(/^"|"$/g, '')
+    || state.settings.data_dir_effective || '—';
+  $('#reportDirEff').textContent = custom || `${dataBase}\\reports`;
+}
+$('#setReportDir').addEventListener('input', updateReportDirEff);
 $('#setDataDir').addEventListener('input', () => {
   $('#dataDirEff').textContent = $('#setDataDir').value.trim().replace(/^"|"$/g, '')
     || state.settings.data_dir_effective || '—';
   updateVideoDirEff();
   updateLogDirEff();
+  updateReportDirEff();
 });
 
 $('#btnTestCookie').addEventListener('click', async () => {

@@ -61,15 +61,39 @@ def _effective_opts(rt: RoomRuntime, settings: Settings) -> dict:
     }
 
 
+def _notify_live_end(rt: RoomRuntime,
+                     on_live_end: Callable[[RoomRuntime, str], None] | None,
+                     bus: EventBus) -> None:
+    """自然下播收尾：把当天录制文件名交给回调，再清空运行态。
+
+    只在确有录制文件时回调；回调异常必须吞掉，自动战报不能反向影响
+    录制任务的收尾流程。
+    """
+    fname = rt.current_file
+    rt.current_file = ""
+    if not fname or on_live_end is None:
+        return
+    try:
+        on_live_end(rt, fname)
+    except Exception as e:
+        bus.log("warning",
+                f"[{rt.vup}] 自动战报触发失败：{type(e).__name__}: {e}",
+                rt.room_id)
+
+
 async def record_room(rt: RoomRuntime, settings: Settings,
                       bus: EventBus,
-                      video_enabled: Callable[[], bool] | None = None) -> None:
+                      video_enabled: Callable[[], bool] | None = None,
+                      on_live_end: Callable[[RoomRuntime, str], None] | None = None
+                      ) -> None:
     """录制一个房间，直到被 manager 取消。
 
     settings 为启动时快照；rt.ov_* 房间级覆盖由管理器随 PUT 动态更新，
     事件类开关每条消息实时解析，无需重启任务。
     video_enabled 返回全局视频开关的实时值，使设置页开关切换对运行中
     任务即时生效（正在直播立即起录）；不传则回退快照语义。
+    on_live_end 在主播正常下播、当天录制文件收尾后调用（房间, 文件名），
+    由管理器决定是否生成自动战报；手动停止与服务退出不触发。
     """
     sessdata = settings.effective_sessdata()
     salt = settings.effective_salt()
@@ -132,6 +156,11 @@ async def record_room(rt: RoomRuntime, settings: Settings,
         while True:
             # 未开播门控：不持有 WS，轮询等开播
             if session.live_status != 1:
+                # 兜底：WS 断开后靠轮询才发现已下播、漏收 PREPARING 时，
+                # 仍需把当天文件收尾交给自动战报
+                if rt.current_file:
+                    rt.live_status = 0
+                    _notify_live_end(rt, on_live_end, bus)
                 rt.connected = False
                 bus.emit("room_state", rt.snapshot())
                 while session.live_status != 1:
@@ -284,11 +313,12 @@ async def record_room(rt: RoomRuntime, settings: Settings,
                                         _handle_message(
                                             sub_op, sub, session, rt, state,
                                             bus, records_dir, weak_dir,
-                                            salt, opts)
+                                            salt, opts, on_live_end)
                                 elif op == 5:
                                     _handle_message(
                                         op, payload, session, rt, state,
-                                        bus, records_dir, weak_dir, salt, opts)
+                                        bus, records_dir, weak_dir, salt, opts,
+                                        on_live_end)
                                 elif op == 8:
                                     reply = payload.decode(errors="replace")
                                     if '"code":0' not in reply:
@@ -402,7 +432,9 @@ def _record_popularity(info: dict, session: LiveRoomSession, rt: RoomRuntime,
 
 def _handle_message(op: int, payload: bytes, session: LiveRoomSession,
                     rt: RoomRuntime, state: dict, bus: EventBus,
-                    records_dir, weak_dir, salt: str, opts: dict) -> None:
+                    records_dir, weak_dir, salt: str, opts: dict,
+                    on_live_end: Callable[[RoomRuntime, str], None] | None = None
+                    ) -> None:
     """处理一条 WS 业务消息：弹幕 / SC / 礼物 / 开播下播 / 房管处置，其余忽略。
 
     opts 是每条消息现算出的房间级事件开关，设置改动下一条即生效。
@@ -560,11 +592,11 @@ def _handle_message(op: int, payload: bytes, session: LiveRoomSession,
     elif cmd == "PREPARING":
         rt.live_status = 0
         session.live_status = 0
-        rt.current_file = ""
         state["close_requested"] = True  # 通知心跳关闭 WS，释放并发名额
         bus.log("info",
                 f"[{rt.vup}] --- 下播事件，主动断线 --- "
                 f"{datetime.now().strftime('%H:%M:%S')}", rt.room_id)
+        _notify_live_end(rt, on_live_end, bus)
 
     elif cmd in ("ROOM_BLOCK_MSG", "ROOM_SILENT_USER_TO"):
         if opts["record_moderation"]:
