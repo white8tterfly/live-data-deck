@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -91,6 +92,12 @@ def create_app() -> FastAPI:
 
     # 烧录弹幕版导出的进程内任务表：key = "<vup>/<session base>"
     _export_jobs: dict[str, dict] = {}
+
+    # 关注列表全量缓存：全量搜索首次抓取约数秒，10 分钟内复用；SESSDATA 变更自动失效
+    _follow_cache: dict = {"key": "", "at": 0.0, "items": [],
+                           "index": [], "total": 0}
+    _follow_lock = asyncio.Lock()
+    _FOLLOW_CACHE_TTL = 600.0
 
     # 状态
     @app.get("/api/state")
@@ -298,6 +305,75 @@ def create_app() -> FastAPI:
             "live_count": data["live_count"],
             "has_more": data["page"] < data["total_page"],
             "items": out,
+        }
+
+    # 关注列表全量搜索（支持模糊、拼音与首字母）
+    @app.get("/api/followings/search")
+    async def search_followings(q: str = "", live_only: bool = False,
+                                hide_added: bool = False,
+                                refresh: bool = False):
+        """在账号全部关注里搜索，不受分页已加载限制。
+
+        首次调用会并发抓全量关注并缓存 10 分钟；refresh=true 强制重抓。
+        未配置 SESSDATA 400，关键词为空 400，凭证失效 401，B 站侧异常 502。
+        """
+        sd = mgr().settings.effective_sessdata()
+        if not sd.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="尚未配置 SESSDATA：关注列表属于账号私有数据，"
+                       "游客模式无法读取，请先到「设置」页填写登录凭证")
+        query = (q or "").strip()
+        if not query:
+            raise HTTPException(status_code=400, detail="搜索关键词不能为空")
+
+        key = hashlib.sha256(sd.encode("utf-8")).hexdigest()
+        async with _follow_lock:
+            now = time.time()
+            hit = (not refresh and _follow_cache["key"] == key
+                   and now - _follow_cache["at"] <= _FOLLOW_CACHE_TTL)
+            if not hit:
+                try:
+                    data = await asyncio.to_thread(
+                        following_mod.fetch_all_followed, sd)
+                except following_mod.FollowingError as e:
+                    if e.code == 400:
+                        status = 400
+                    elif e.code in (-101, -111):
+                        status = 401
+                    else:
+                        status = 502
+                    raise HTTPException(status_code=status, detail=str(e))
+                index = await asyncio.to_thread(
+                    following_mod.build_search_index, data["items"])
+                _follow_cache.update(
+                    key=key, at=time.time(), items=data["items"],
+                    index=index, total=data["total"])
+            items = _follow_cache["items"]
+            index = _follow_cache["index"]
+            total = _follow_cache["total"]
+            scanned_at = int(_follow_cache["at"])
+
+        matched = following_mod.search_followings(items, index, query)
+        existing = {t.room_id: t for t in mgr().target_store.targets}
+        out = []
+        for it in matched:
+            t = existing.get(it["room_id"])
+            if hide_added and t is not None:
+                continue
+            if live_only and it["live_status"] != 1:
+                continue
+            out.append({**it, "added": t is not None,
+                        "enabled": bool(t.enabled) if t else False})
+        # 直播中排前；sort 稳定，同状态内保持接口原始顺序
+        out.sort(key=lambda x: 0 if x["live_status"] == 1 else 1)
+        return {
+            "items": out,
+            "total_match": len(out),
+            "scanned": len(items),
+            "total": total,
+            "cached": hit,
+            "scanned_at": scanned_at,
         }
 
     # 录制控制

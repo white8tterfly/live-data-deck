@@ -172,6 +172,122 @@ def test_followings_error_codes(client, monkeypatch):
     assert client.get("/api/followings").status_code == 502
 
 
+# 关注列表全量搜索
+
+def _fake_all(items):
+    def fake(sessdata, max_workers=8):
+        return {"items": items, "total": len(items),
+                "total_page": 1}
+    return fake
+
+
+def _search_items():
+    return [
+        {"room_id": 5555, "uid": 1, "uname": "心宜", "title": "晚间杂谈",
+         "live_status": 1, "face": "", "live_time": ""},
+        {"room_id": 6666, "uid": 2, "uname": "云紫Sama", "title": "明日方舟",
+         "live_status": 0, "face": "", "live_time": ""},
+        {"room_id": 7777, "uid": 3, "uname": "梓貓", "title": "",
+         "live_status": 2, "face": "", "live_time": ""},
+    ]
+
+
+@pytest.mark.tc("TC-FSE-B02")
+def test_followings_search_pinyin_and_cache(client, monkeypatch):
+    """拼音搜索在全部关注里命中；第二次相同搜索命中缓存。"""
+    client.put("/api/settings", json={"sessdata": "FAKE-SESS"})
+    client.post("/api/targets", json={"room_id": 5555})
+    calls = []
+
+    def fake(sessdata, max_workers=8):
+        calls.append(sessdata)
+        return {"items": _search_items(), "total": 3, "total_page": 1}
+
+    monkeypatch.setattr(fmod, "fetch_all_followed", fake)
+    r = client.get("/api/followings/search", params={"q": "xinyi"})
+    assert r.status_code == 200
+    body = r.json()
+    assert [i["room_id"] for i in body["items"]] == [5555]
+    assert body["items"][0]["added"] is True
+    assert body["scanned"] == 3 and body["total"] == 3
+    assert body["cached"] is False
+
+    r2 = client.get("/api/followings/search", params={"q": "xy"})
+    assert r2.status_code == 200
+    assert r2.json()["cached"] is True
+    assert calls == ["FAKE-SESS"]
+
+    # refresh=true 强制重抓
+    r3 = client.get("/api/followings/search",
+                    params={"q": "xy", "refresh": "true"})
+    assert r3.status_code == 200
+    assert r3.json()["cached"] is False
+    assert len(calls) == 2
+
+
+@pytest.mark.tc("TC-FSE-B08")
+def test_followings_search_filters(client, monkeypatch):
+    """仅看直播中 / 隐藏已添加 作用于全量结果；直播中排前。"""
+    client.put("/api/settings", json={"sessdata": "FAKE-SESS"})
+    client.post("/api/targets", json={"room_id": 5555})
+    items = [
+        {"room_id": 6666, "uid": 2, "uname": "云紫Sama", "title": "明日方舟",
+         "live_status": 0, "face": "", "live_time": ""},
+        {"room_id": 5555, "uid": 1, "uname": "心宜", "title": "晚间杂谈",
+         "live_status": 1, "face": "", "live_time": ""},
+        {"room_id": 7777, "uid": 3, "uname": "梓貓", "title": "",
+         "live_status": 2, "face": "", "live_time": ""},
+    ]
+    monkeypatch.setattr(fmod, "fetch_all_followed", _fake_all(items))
+
+    # 拼音 zi 命中 6666（yunzisama）与 7777（zimao）
+    r = client.get("/api/followings/search", params={"q": "zi"})
+    assert [i["room_id"] for i in r.json()["items"]] == [6666, 7777]
+
+    # 仅看直播中：上面两条都不是「直播中」，全被过滤
+    r = client.get("/api/followings/search",
+                   params={"q": "zi", "live_only": "true"})
+    assert r.json()["items"] == []
+
+    # 隐藏已添加：5555 已在录制目标内
+    r = client.get("/api/followings/search",
+                   params={"q": "xin", "hide_added": "true"})
+    assert r.json()["items"] == []
+    r = client.get("/api/followings/search",
+                   params={"q": "xin", "hide_added": "false"})
+    assert [i["room_id"] for i in r.json()["items"]] == [5555]
+
+    # 拼音 n 同时命中未开播的 6666 与直播中的 5555，直播中排前
+    r = client.get("/api/followings/search", params={"q": "n"})
+    ids = [i["room_id"] for i in r.json()["items"]]
+    assert ids == [5555, 6666]
+
+
+@pytest.mark.tc("TC-FSE-E01")
+def test_followings_search_bad_query_and_sessdata(client):
+    """无 SESSDATA → 400；关键词为空 → 400。"""
+    assert client.get("/api/followings/search",
+                      params={"q": "x"}).status_code == 400
+    client.put("/api/settings", json={"sessdata": "FAKE-SESS"})
+    assert client.get("/api/followings/search",
+                      params={"q": "   "}).status_code == 400
+
+
+@pytest.mark.tc("TC-FSE-E03")
+def test_followings_search_error_codes(client, monkeypatch):
+    """全量抓取失败沿用错误码映射：-101 → 401，其他 → 502。"""
+    client.put("/api/settings", json={"sessdata": "FAKE-SESS"})
+    monkeypatch.setattr(fmod, "fetch_all_followed",
+                        _raiser(fmod.FollowingError("登录态失效", -101)))
+    assert client.get("/api/followings/search",
+                      params={"q": "x"}).status_code == 401
+
+    monkeypatch.setattr(fmod, "fetch_all_followed",
+                        _raiser(fmod.FollowingError("B 站错误", -999)))
+    assert client.get("/api/followings/search",
+                      params={"q": "x"}).status_code == 502
+
+
 # 录制控制
 
 @pytest.mark.tc("TC-RM-B08")

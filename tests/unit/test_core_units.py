@@ -238,3 +238,105 @@ def test_record_user_key_prefers_uid():
     assert filters.record_user_key({"uid_anon": "abc"}) == "abc"
     assert filters.record_user_key({"uname_anon": "张三"}) == "名:张三"
     assert filters.record_user_key({}) == ""
+
+
+# 关注列表全量搜索
+
+def _follow_items():
+    return [
+        {"room_id": 101, "uname": "心宜", "title": "晚间杂谈", "live_status": 1},
+        {"room_id": 202, "uname": "云紫Sama", "title": "明日方舟", "live_status": 0},
+        {"room_id": 303, "uname": "-梓貓-", "title": "", "live_status": 2},
+    ]
+
+
+def test_follow_search_original_and_room():
+    """原文子串：主播名、房间号、标题均可命中，未命中的不返回。"""
+    from recorder import following as f
+    items = _follow_items()
+    idx = f.build_search_index(items)
+    assert [i["room_id"] for i in f.search_followings(items, idx, "心宜")] == [101]
+    assert [i["room_id"] for i in f.search_followings(items, idx, "202")] == [202]
+    assert [i["room_id"] for i in f.search_followings(items, idx, "方舟")] == [202]
+
+
+def test_follow_search_pinyin_and_initials():
+    """全拼 xinyi、首字母 xy、大小写混合均命中「心宜」。"""
+    from recorder import following as f
+    items = _follow_items()
+    idx = f.build_search_index(items)
+    for q in ("xinyi", "XY", "XinYi"):
+        assert [i["room_id"] for i in f.search_followings(items, idx, q)] == [101]
+
+
+def test_follow_search_fuzzy_subsequence_and_multi_token():
+    """漏字母的拼音（xnyi）按近似匹配命中；空格分词需同时命中。"""
+    from recorder import following as f
+    items = _follow_items()
+    idx = f.build_search_index(items)
+    assert [i["room_id"] for i in f.search_followings(items, idx, "xnyi")] == [101]
+    assert [i["room_id"] for i in f.search_followings(items, idx, "xin yi")] == [101]
+    assert f.search_followings(items, idx, "xin fangzhou") == []
+
+
+def test_follow_search_fuzzy_does_not_cross_long_pinyin():
+    """完整拼音不应在无关主播的长拼音里跨很远距离凑成匹配。"""
+    from recorder import following as f
+    items = [{"room_id": 404, "uname": "稀飯姬Kayuki",
+              "title": "", "live_status": 0}]
+    idx = f.build_search_index(items)
+    assert f.search_followings(items, idx, "xinyi") == []
+
+
+def test_follow_search_special_chars_safe():
+    """百分号、下划线等按普通字符处理，不报错也不误匹配。"""
+    from recorder import following as f
+    items = _follow_items()
+    idx = f.build_search_index(items)
+    for q in ("%", "_", "+", "  "):
+        assert f.search_followings(items, idx, q) == []
+
+
+def test_follow_search_without_pypinyin_degrades(monkeypatch):
+    """拼音库缺失时退化为原文匹配，不抛异常。"""
+    from recorder import following as f
+    items = _follow_items()
+    monkeypatch.setattr(f, "lazy_pinyin", None)
+    idx = f.build_search_index(items)
+    assert [i["room_id"] for i in f.search_followings(items, idx, "心宜")] == [101]
+    assert f.search_followings(items, idx, "xinyi") == []
+
+
+def test_fetch_all_followed_merges_pages(monkeypatch):
+    """全量抓取按页序合并、按 room_id 去重；每页失败整体报错不返回残缺列表。"""
+    from recorder import following as f
+
+    calls = []
+
+    def fake_page(client, page):
+        calls.append(page)
+        data = {
+            1: [{"room_id": 1, "uname": "甲", "title": "", "live_status": 1}],
+            2: [{"room_id": 2, "uname": "乙", "title": "", "live_status": 0},
+                {"room_id": 1, "uname": "甲", "title": "", "live_status": 1}],
+            3: [{"room_id": 3, "uname": "丙", "title": "", "live_status": 0}],
+        }
+        return {"items": data[page], "page": page, "page_size": 20,
+                "total": 3, "total_page": 3, "live_count": 0}
+
+    monkeypatch.setattr(f, "_request_page", fake_page)
+    monkeypatch.setattr(f.P, "init_risk_cookies", lambda client: None)
+    out = f.fetch_all_followed("FAKE", max_workers=2)
+    assert [i["room_id"] for i in out["items"]] == [1, 2, 3]
+    assert out["total"] == 3 and out["total_page"] == 3
+    assert sorted(calls) == [1, 2, 3]
+
+    def bad_page(client, page):
+        if page == 2:
+            raise f.FollowingError("第 2 页请求失败：boom")
+        return {"items": [], "page": page, "page_size": 20,
+                "total": 2, "total_page": 2, "live_count": 0}
+
+    monkeypatch.setattr(f, "_request_page", bad_page)
+    with pytest.raises(f.FollowingError, match="全量抓取失败"):
+        f.fetch_all_followed("FAKE", max_workers=2)

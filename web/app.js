@@ -1083,9 +1083,17 @@ const followState = {
   items: [], loaded: false, loading: false, selected: new Set(),
   page: 0, total: 0, totalPage: 0, hasMore: false,
   loadingMore: false, moreError: '',
+  // 全量搜索态：searchMode 下列表来源改为服务端全天量过滤结果
+  searchMode: false, searching: false, searchError: '', searchItems: [],
+  searchTotal: 0, searchScanned: 0, searchCached: false, searchSeq: 0,
 };
 
-/* 按搜索词 / 只看直播中 / 隐藏已添加 过滤关注列表 */
+/* 当前可见列表：全量搜索取服务端结果，浏览态取本地过滤结果 */
+function followCurrent() {
+  return followState.searchMode ? followState.searchItems : followVisible();
+}
+
+/* 按搜索词 / 只看直播中 / 隐藏已添加 过滤已加载的关注列表 */
 function followVisible() {
   const q = $('#followSearch').value.trim().toLowerCase();
   const liveOnly = $('#followLiveOnly').checked;
@@ -1118,9 +1126,35 @@ function syncFollowFoot(list) {
     !selectable.some((i) => i.live_status === 1);
 }
 
-/* 渲染关注导入弹窗列表：加载中 / 空 / 筛选无结果 / 正常列表 */
+/* 关注条目列表 HTML，浏览态与全量搜索结果共用 */
+function followListHtml(list) {
+  return list.map((it) => {
+    const face = it.face
+      ? `<img class="follow-face" loading="lazy" src="${fmt.esc(it.face)}" alt=""
+              onerror="this.remove()">`
+      : '<span class="follow-face follow-face-ph">📺</span>';
+    return `<label class="follow-item${it.added ? ' is-added' : ''}">
+      <input type="checkbox" data-follow="${it.room_id}"
+             ${followState.selected.has(it.room_id) ? 'checked' : ''}
+             ${it.added ? 'disabled' : ''}>
+      ${face}
+      <span class="follow-main">
+        <span class="follow-line1">
+          <b>${fmt.esc(it.uname || `房间${it.room_id}`)}</b>
+          ${followBadge(it)}
+          <span class="muted mono" style="margin-left:0">${it.room_id}</span>
+        </span>
+        ${it.title ? `<span class="follow-title" title="${fmt.esc(it.title)}">${fmt.esc(it.title)}</span>` : ''}
+      </span>
+      ${it.added ? '<span class="tag">已添加</span>' : ''}
+    </label>`;
+  }).join('');
+}
+
+/* 渲染关注导入弹窗列表：全量搜索 / 加载中 / 空 / 筛选无结果 / 正常列表 */
 function renderFollow() {
   const box = $('#followContent');
+  if (followState.searchMode) { renderFollowSearch(box); return; }
   if (followState.loading) {
     box.innerHTML = '<div class="muted follow-hint">正在读取关注列表（第 1 页）…</div>';
     $('#followStats').textContent = '';
@@ -1149,35 +1183,65 @@ function renderFollow() {
     renderFollowMore();
     return;
   }
-  box.innerHTML = list.map((it) => {
-    const face = it.face
-      ? `<img class="follow-face" loading="lazy" src="${fmt.esc(it.face)}" alt=""
-              onerror="this.remove()">`
-      : '<span class="follow-face follow-face-ph">📺</span>';
-    return `<label class="follow-item${it.added ? ' is-added' : ''}">
-      <input type="checkbox" data-follow="${it.room_id}"
-             ${followState.selected.has(it.room_id) ? 'checked' : ''}
-             ${it.added ? 'disabled' : ''}>
-      ${face}
-      <span class="follow-main">
-        <span class="follow-line1">
-          <b>${fmt.esc(it.uname || `房间${it.room_id}`)}</b>
-          ${followBadge(it)}
-          <span class="muted mono" style="margin-left:0">${it.room_id}</span>
-        </span>
-        ${it.title ? `<span class="follow-title" title="${fmt.esc(it.title)}">${fmt.esc(it.title)}</span>` : ''}
-      </span>
-      ${it.added ? '<span class="tag">已添加</span>' : ''}
-    </label>`;
-  }).join('');
+  box.innerHTML = followListHtml(list);
   syncFollowFoot(list);
   renderFollowMore();
 }
 
-/* 渲染底部的「加载更多 / 重试 / 已全部加载」条 */
+/* 全量搜索态：搜索中 / 失败 / 有结果 / 无匹配 */
+function renderFollowSearch(box) {
+  if (followState.searching) {
+    $('#followStats').textContent = '· 正在全量搜索…';
+    box.innerHTML = '<div class="muted follow-hint">正在扫描全部关注…'
+      + '（首次需抓取全部关注，约数秒；之后命中缓存）</div>';
+    renderFollowMore();
+    syncFollowFoot([]);
+    return;
+  }
+  if (followState.searchError) {
+    $('#followStats').textContent = '· 搜索失败';
+    box.innerHTML = `<div class="follow-err"><div>❌ ${fmt.esc(followState.searchError)}</div>
+       <div class="hint">关注列表搜索需要有效登录态；已加载的分页浏览数据不受影响。
+       可在下方状态条点「重试」。</div></div>`;
+    renderFollowMore();
+    syncFollowFoot([]);
+    return;
+  }
+  $('#followStats').textContent =
+    `· 匹配 ${followState.searchTotal} 位 · 已扫描 ${followState.searchScanned} 位关注`;
+  const list = followState.searchItems;
+  if (!list.length) {
+    box.innerHTML = '<div class="muted follow-hint">全部关注里没有匹配的主播，换个关键词试试</div>';
+    renderFollowMore();
+    syncFollowFoot([]);
+    return;
+  }
+  box.innerHTML = followListHtml(list);
+  syncFollowFoot(list);
+  renderFollowMore();
+}
+
+/* 渲染底部的「加载更多 / 重试 / 已全部加载」条；搜索态改为扫描状态 */
 function renderFollowMore() {
   const bar = $('#followMoreBar');
   if (!bar) return;
+  if (followState.searchMode) {
+    bar.hidden = false;
+    if (followState.searching) {
+      bar.innerHTML = '<span class="muted">正在扫描全部关注…</span>';
+      return;
+    }
+    if (followState.searchError) {
+      bar.innerHTML = `<span class="muted">全量搜索失败</span>
+        <span class="follow-more-err">${fmt.esc(followState.searchError)}</span>
+        <button class="btn btn-sm" id="followSearchRetry" type="button">重试</button>`;
+      return;
+    }
+    bar.innerHTML = `<span class="muted">全量搜索：匹配 ${followState.searchTotal} 位
+      · 已扫描 ${followState.searchScanned} 位关注
+      ${followState.searchCached ? '· 命中缓存' : '· 已更新缓存'}</span>`;
+    return;
+  }
   if (!followState.loaded) { bar.hidden = true; return; }
   bar.hidden = false;
   const shown = followState.items.length;
@@ -1235,8 +1299,8 @@ async function loadFollow() {
 
 /* 追加下一页关注列表，按 room_id 去重 */
 async function loadMoreFollow() {
-  if (followState.loadingMore || followState.loading
-      || !followState.hasMore) return;
+  if (followState.searchMode || followState.loadingMore
+      || followState.loading || !followState.hasMore) return;
   followState.loadingMore = true;
   followState.moreError = '';
   renderFollowMore();
@@ -1263,23 +1327,86 @@ async function loadMoreFollow() {
   }
 }
 
+/* 全量搜索：服务端扫描全部关注后按关键词 / 拼音过滤，结果带 10 分钟缓存 */
+async function runSearch(refresh = false) {
+  const q = $('#followSearch').value.trim();
+  const seq = ++followState.searchSeq;
+  if (!q) {
+    followState.searchMode = false;
+    followState.searching = false;
+    followState.searchError = '';
+    followState.searchItems = [];
+    renderFollow();
+    return;
+  }
+  followState.searchMode = true;
+  followState.searching = true;
+  followState.searchError = '';
+  renderFollow();
+  const params = new URLSearchParams({
+    q,
+    live_only: $('#followLiveOnly').checked ? '1' : '0',
+    hide_added: $('#followHideAdded').checked ? '1' : '0',
+  });
+  if (refresh) params.set('refresh', '1');
+  try {
+    const r = await api(`/api/followings/search?${params.toString()}`);
+    if (seq !== followState.searchSeq) return;  // 已有更新的输入，丢弃旧结果
+    followState.searchItems = r.items || [];
+    followState.searchTotal = r.total_match || 0;
+    followState.searchScanned = r.scanned || 0;
+    followState.searchCached = !!r.cached;
+  } catch (err) {
+    if (seq !== followState.searchSeq) return;
+    followState.searchItems = [];
+    followState.searchError = err.message || '搜索失败';
+  } finally {
+    if (seq === followState.searchSeq) {
+      followState.searching = false;
+      renderFollow();
+    }
+  }
+}
+
+let followSearchTimer = 0;
+function scheduleFollowSearch() {
+  // 立刻作废在途请求，避免旧结果在新输入的防抖窗口内覆盖界面
+  followState.searchSeq += 1;
+  clearTimeout(followSearchTimer);
+  if (!$('#followSearch').value.trim()) { runSearch(false); return; }
+  followSearchTimer = setTimeout(() => runSearch(false), 250);
+}
+
 $('#btnImportFollowing').addEventListener('click', () => {
   $('#followMask').hidden = false;
-  if (!followState.loaded && !followState.loading) loadFollow();
+  if (followState.searchMode) renderFollow();
+  else if (!followState.loaded && !followState.loading) loadFollow();
   else renderFollow();
 });
 $('#followClose').addEventListener('click', () => { $('#followMask').hidden = true; });
-$('#followReload').addEventListener('click', () => { if (!followState.loading) loadFollow(); });
+$('#followReload').addEventListener('click', () => {
+  if (followState.searchMode) {
+    if (!followState.searching) runSearch(true);
+    return;
+  }
+  if (!followState.loading) loadFollow();
+});
 $('#followMoreBar').addEventListener('click', (e) => {
   if (e.target.closest('#followMoreBtn')) loadMoreFollow();
+  else if (e.target.closest('#followSearchRetry')) runSearch(false);
 });
-/* 滚动接近底部自动加载下一页（按钮兜底仍在） */
+/* 滚动接近底部自动加载下一页（按钮兜底仍在）；全量搜索态不触发分页 */
 $('#followContent').addEventListener('scroll', () => {
+  if (followState.searchMode) return;
   const el = $('#followContent');
   if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) loadMoreFollow();
 }, { passive: true });
-['followSearch', 'followLiveOnly', 'followHideAdded'].forEach((id) =>
-  $('#' + id).addEventListener('input', renderFollow));
+$('#followSearch').addEventListener('input', scheduleFollowSearch);
+['followLiveOnly', 'followHideAdded'].forEach((id) =>
+  $('#' + id).addEventListener('change', () => {
+    if (followState.searchMode) runSearch(false);
+    else renderFollow();
+  }));
 
 $('#followContent').addEventListener('change', (e) => {
   const cb = e.target.closest('[data-follow]');
@@ -1287,7 +1414,7 @@ $('#followContent').addEventListener('change', (e) => {
   const id = Number(cb.dataset.follow);
   if (cb.checked) followState.selected.add(id);
   else followState.selected.delete(id);
-  syncFollowFoot(followVisible());
+  syncFollowFoot(followCurrent());
 });
 
 $('#followContent').addEventListener('click', (e) => {
@@ -1295,7 +1422,7 @@ $('#followContent').addEventListener('click', (e) => {
 });
 
 $('#followSelectLive').addEventListener('click', () => {
-  const liveIds = followVisible()
+  const liveIds = followCurrent()
     .filter((i) => !i.added && i.live_status === 1)
     .map((i) => i.room_id);
   const allOn = liveIds.length > 0
@@ -1307,7 +1434,7 @@ $('#followSelectLive').addEventListener('click', () => {
 });
 
 $('#followConfirm').addEventListener('click', async () => {
-  const chosen = followState.items
+  const chosen = followCurrent()
     .filter((i) => followState.selected.has(i.room_id) && !i.added);
   if (!chosen.length) return;
   const btn = $('#followConfirm');
@@ -1323,7 +1450,8 @@ $('#followConfirm').addEventListener('click', async () => {
       },
     });
     const addedIds = new Set(r.added.map((a) => a.room_id));
-    followState.items.forEach((i) => { if (addedIds.has(i.room_id)) i.added = true; });
+    [followState.items, followState.searchItems].forEach((list) =>
+      list.forEach((i) => { if (addedIds.has(i.room_id)) i.added = true; }));
     followState.selected = new Set(
       [...followState.selected].filter((id) => !addedIds.has(id)));
     renderFollow();

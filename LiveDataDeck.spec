@@ -19,6 +19,8 @@ hidden = [
     "anyio._backends._asyncio",
 ]
 hidden += collect_submodules("uvicorn.lifespan")
+# pypinyin 的拼音表与短语词典是独立子模块，按需导入，需显式收集
+hidden += collect_submodules("pypinyin")
 
 a = Analysis(
     ["run.py"],
