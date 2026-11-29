@@ -4,7 +4,7 @@
   live_YYYYMMDD_HHMM.flv        首段纯净 FLV（剪辑用，不烧弹幕）
   live_YYYYMMDD_HHMM.pNN.flv   断线重连后的分段（时间戳不连续，B 档再 concat）
   live_YYYYMMDD_HHMM.meta.json 场次元数据（分段/时间戳/画质，文件管理与高能对齐用）
-  live_YYYYMMDD_HHMM.ass        旁挂弹幕字幕（场次结束时由同日 jsonl 生成）
+  live_YYYYMMDD_HHMM.ass        旁挂弹幕字幕（场次结束时由本场 jsonl 生成）
 
 生产策略（沿用弹幕链路已验证的思路）：
 - 开关双层：settings.video_enabled（全局，任务快照）+ rt.record_video（房间级，可动态切换）
@@ -177,6 +177,23 @@ async def _auto_analyze_session(rt: RoomRuntime, settings: Settings,
                        "status": "ai_done", "session": base})
 
 
+def _jsonl_for_session(rt: RoomRuntime, start_ts: float) -> str:
+    """本场弹幕记录文件名：优先当前录制文件，未落盘时按开播时刻推算。"""
+    return rt.current_file or (
+        f"live_{datetime.fromtimestamp(start_ts):%Y%m%d_%H%M}.jsonl")
+
+
+def _unique_session_base(out_dir: Path, base: str) -> str:
+    """同一分钟内重复开播时追加 -2、-3，避免覆盖上一场的 FLV / meta / 字幕。"""
+    name = base
+    n = 2
+    while (meta_path_for(out_dir, name).exists()
+           or (out_dir / f"{name}.flv").exists()):
+        name = f"{base}-{n}"
+        n += 1
+    return name
+
+
 async def _run_one_session(rt: RoomRuntime, session: LiveRoomSession,
                            settings: Settings, bus: EventBus) -> dict | None:
     """录一场。正常结束返回 {reason,base,jsonl}；提前放弃（取流失败/目录不可写）返回 None。"""
@@ -195,8 +212,17 @@ async def _run_one_session(rt: RoomRuntime, session: LiveRoomSession,
 
     urls = list(play["urls"])
     start_ts = time.time()
-    base = f"live_{datetime.now():%Y%m%d_%H%M}"
-    jsonl_name = f"live_{datetime.fromtimestamp(start_ts):%Y%m%d}.jsonl"
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        rt.video_error = f"视频目录创建失败: {e}"
+        bus.log("error", f"[{rt.vup}] 视频目录不可写：{e}", rt.room_id)
+        await asyncio.sleep(PLAY_RETRY_SEC)
+        return
+    base = _unique_session_base(
+        out_dir, f"live_{datetime.now():%Y%m%d_%H%M}")
+    # 弹幕记录按场落盘；跟随当前场次文件，ASS 字幕与高能时间轴才对得上
+    jsonl_name = _jsonl_for_session(rt, start_ts)
     meta: dict = {
         "_type": "video_session",
         "version": 1,
@@ -220,13 +246,6 @@ async def _run_one_session(rt: RoomRuntime, session: LiveRoomSession,
         "segments": [],
         "ass": None,
     }
-    try:
-        out_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as e:
-        rt.video_error = f"视频目录创建失败: {e}"
-        bus.log("error", f"[{rt.vup}] 视频目录不可写：{e}", rt.room_id)
-        await asyncio.sleep(PLAY_RETRY_SEC)
-        return
     mpath = meta_path_for(out_dir, base)
     write_meta(meta, mpath)
 

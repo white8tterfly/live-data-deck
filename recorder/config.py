@@ -39,6 +39,8 @@ _INT_FIELDS = ("offline_poll_sec", "idle_stop_minutes",
                "video_qn", "video_min_free_gb")
 _STR_FIELDS = ("anon_salt", "data_dir", "records_subdir", "weak_subdir",
                "video_subdir", "video_dir", "log_dir", "report_dir")
+# 战报后置钩子是命令行原文，不能参与目录名净化
+_HOOK_STR_FIELDS = ("report_hook_cmd",)
 # AI 配置字符串字段单独成组：不参与目录名校验，仅做存取
 _LLM_STR_FIELDS = ("llm_base_url", "llm_api_key", "llm_model", "llm_mode")
 
@@ -137,9 +139,11 @@ class Settings:
     video_dir: str = ""
     # 运行日志目录：空串=数据目录下 logs/；非空=独立路径（支持 ~ 展开）
     log_dir: str = ""
-    # 战报输出：下播后自动生成 PNG 开关（默认关）+ 保存目录（空=数据目录下 reports/）
+    # 战报输出：下播后自动生成 PNG 开关（默认关）+ 保存目录（空=数据目录下 reports/）+ 生成后命令
     auto_report: bool = False
     report_dir: str = ""
+    # 自动战报落盘后执行的自定义命令；{png} 替换为战报绝对路径，空=不执行
+    report_hook_cmd: str = ""
     # 录制开关
     record_sc: bool = True               # SC（醒目留言）事件，默认录
     record_gifts: bool = False           # 礼物事件（默认不录，信息密度低）
@@ -280,7 +284,7 @@ class SettingsStore:
             try:
                 raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
                 for k in (*_BOOL_FIELDS, *_INT_FIELDS, *_STR_FIELDS,
-                          *_LLM_STR_FIELDS, "sessdata"):
+                          *_HOOK_STR_FIELDS, *_LLM_STR_FIELDS, "sessdata"):
                     if k in raw:
                         kwargs[k] = raw[k]
             except (json.JSONDecodeError, OSError):
@@ -352,6 +356,8 @@ class SettingsStore:
             s.log_dir = str(patch["log_dir"]).strip().strip('"').strip()
         if patch.get("report_dir") is not None:
             s.report_dir = str(patch["report_dir"]).strip().strip('"').strip()
+        if patch.get("report_hook_cmd") is not None:
+            s.report_hook_cmd = str(patch["report_hook_cmd"]).strip()
         for k in ("records_subdir", "weak_subdir", "video_subdir"):
             if patch.get(k) is not None:
                 v = str(patch[k]).strip().replace("\\", "/").strip("/")

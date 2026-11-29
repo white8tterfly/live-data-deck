@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import subprocess
 import time
 from dataclasses import replace
 from datetime import datetime
@@ -27,12 +28,18 @@ START_STAGGER_SEC = 2.5     # 错峰启动，避免多房间同秒握手触发�
 WATCHDOG_POLL_SEC = 60
 _INVALID_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 AUTO_REPORT_SETTLE_SEC = 2   # 下播后稍等，确保最后几条写入与 WS 关闭完成再读文件
+REPORT_HOOK_TIMEOUT_SEC = 1800   # 战报后置命令最长执行 30 分钟，超时只告警
 
 
 def _safe_filename_part(text: str) -> str:
     """把主播名变成 Windows 可用的文件名片段；非法字符换下划线并截断。"""
     s = _INVALID_FILENAME_CHARS.sub("_", str(text or "")).strip().rstrip(".")
     return s[:60]
+
+
+def _render_hook_command(template: str, png_path) -> str:
+    """把命令模板里的 {png} 换成战报绝对路径；其余内容原样保留。"""
+    return template.replace("{png}", str(png_path))
 
 
 class RecorderManager:
@@ -264,7 +271,7 @@ class RecorderManager:
         task.add_done_callback(self._bg_reports.discard)
 
     async def _generate_auto_report(self, rt: RoomRuntime, fname: str) -> None:
-        """把当天录制文件渲染成 PNG 存到战报目录；任何失败只写日志不抛。"""
+        """把本场录制文件渲染成 PNG 存到战报目录；任何失败只写日志不抛。"""
         src = self.settings.records_dir / rt.vup / fname
         # 稍等再读：让最后几条消息落盘、WS 关闭完成，避免读到半行/漏尾
         await asyncio.sleep(AUTO_REPORT_SETTLE_SEC)
@@ -303,6 +310,37 @@ class RecorderManager:
                          f"{type(e).__name__}: {str(e)[:120]}", rt.room_id)
             return
         self.bus.log("info", f"[{rt.vup}] 战报已自动生成：{out}", rt.room_id)
+        await self._run_report_hook(rt, out)
+
+    async def _run_report_hook(self, rt: RoomRuntime, png) -> None:
+        """自动战报落盘后执行用户配置的命令；空命令跳过，失败只记日志。"""
+        template = self.settings.report_hook_cmd.strip()
+        if not template:
+            return
+        cmd = _render_hook_command(template, png.resolve())
+        self.bus.log("info", f"[{rt.vup}] 战报脚本开始执行：{cmd}", rt.room_id)
+        try:
+            proc = await asyncio.to_thread(
+                subprocess.run, cmd, shell=True, capture_output=True,
+                text=True, errors="replace", timeout=REPORT_HOOK_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired:
+            self.bus.log("warning",
+                         f"[{rt.vup}] 战报脚本超时"
+                         f"（>{REPORT_HOOK_TIMEOUT_SEC}s），已放弃", rt.room_id)
+            return
+        except Exception as e:
+            self.bus.log("warning",
+                         f"[{rt.vup}] 战报脚本启动失败："
+                         f"{type(e).__name__}: {str(e)[:120]}", rt.room_id)
+            return
+        output = f"{proc.stdout or ''}{proc.stderr or ''}".strip()
+        tail = f"：{output[-300:]}" if output else ""
+        if proc.returncode == 0:
+            self.bus.log("info", f"[{rt.vup}] 战报脚本执行完成{tail}", rt.room_id)
+        else:
+            self.bus.log("warning",
+                         f"[{rt.vup}] 战报脚本执行失败"
+                         f"（退出码 {proc.returncode}）{tail}", rt.room_id)
 
     async def stop_room(self, room_id: int) -> None:
         """取消并等待房间任务退出；任务不存在时静默返回。"""

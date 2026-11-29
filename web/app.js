@@ -2636,6 +2636,7 @@ function fillSettings() {
   $('#swAutoReport').checked = !!s.auto_report;
   $('#setReportDir').value = s.report_dir || '';
   updateReportDirEff();
+  $('#setReportHook').value = s.report_hook_cmd || '';
   $('#swSc').checked = s.record_sc !== false;
   $('#swGifts').checked = !!s.record_gifts;
   $('#swEmoticon').checked = s.filter_pure_emoticon !== false;
@@ -2679,7 +2680,7 @@ function setSettingsDirty(v) {
 }
 
 const SETTINGS_FIELDS = ['#setSess', '#setSalt', '#setDataDir', '#setLogDir',
-  '#swAutoReport', '#setReportDir',
+  '#swAutoReport', '#setReportDir', '#setReportHook',
   '#swSc', '#swGifts', '#swEmoticon', '#swModeration', '#swAnon', '#swSanitize', '#swAutoStart',
   '#setPoll', '#setIdle',
   '#swVideoEnabled', '#setVideoQn', '#setVideoMinFree', '#setVideoDir',
@@ -2703,6 +2704,7 @@ function collectSettingsPatch() {
     log_dir: $('#setLogDir').value.trim(),
     auto_report: $('#swAutoReport').checked,
     report_dir: $('#setReportDir').value.trim(),
+    report_hook_cmd: $('#setReportHook').value.trim(),
     record_sc: $('#swSc').checked,
     record_gifts: $('#swGifts').checked,
     filter_pure_emoticon: $('#swEmoticon').checked,
@@ -4254,6 +4256,16 @@ function safeFileName(s) {
   return String(s ?? '').replace(/[\\/:*?"<>|]/g, '_').trim() || '战报';
 }
 
+/* 场次开播时刻 HHMM：优先场次头 live_start，缺失时用首条事件时间 */
+function reportTimeSuffix(m) {
+  const hm = String(m.live_start || '').slice(11, 16).replace(':', '');
+  if (/^\d{4}$/.test(hm)) return hm;
+  const ts = Number(m.start_ts || 0);
+  if (!ts) return '';
+  const d = new Date(ts * 1000);
+  return `${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
 /* 打开单场战报弹窗并拉取本场汇总数据 */
 async function openReport(kind, path) {
   reportCur = { kind, path };
@@ -4312,9 +4324,10 @@ $('#reportGen').addEventListener('click', async () => {
     $('#reportImg').src = url;
     $('#reportImgWrap').hidden = false;
     const m = reportMeta || {};
+    const stamp = reportTimeSuffix(m);
     $('#reportDownload').href = url;
     $('#reportDownload').download =
-      `战报_${safeFileName(m.anchor || m.vup)}_${safeFileName(m.date)}.png`;
+      `战报_${safeFileName(m.anchor || m.vup)}_${safeFileName(m.date)}${stamp ? `_${stamp}` : ''}.png`;
     $('#reportOpenTab').href = url;
     $('#reportDownload').hidden = false;
     $('#reportOpenTab').hidden = false;

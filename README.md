@@ -152,7 +152,8 @@ python run.py
 | 看录制是否正常 / 当前人气 | 「仪表盘」查看房间状态、标题、实时人气与历史峰值 |
 | 看实时弹幕 | 「实时弹幕」页，按房间 / 类型过滤，SC 与礼物分色展示 |
 | 开始 / 停止某个房间 | 房间卡片或房间管理页的单个开始 / 停止按钮，即时生效 |
-| 生成单场战报 | 「录制文件」→ 找到 `live_YYYYMMDD.jsonl` → 点「战报」→ 查看摘要 → 生成 PNG 一页战报 |
+| 生成单场战报 | 「录制文件」→ 找到当场的 `live_YYYYMMDD_HHMM.jsonl` → 点「战报」→ 查看摘要 → 生成 PNG 一页战报 |
+| 战报生成后自动执行脚本 | 「设置」→「战报」→「生成后执行脚本」填命令，`{png}` 会替换为战报绝对路径；仅自动战报触发，失败只记日志 |
 | 跨场 / 跨主播分析 | 「数据分析」勾选多个文件 → 生成统计报告（总量、趋势图、Top 榜、高能时刻），可导出 JSON |
 | 清理刷屏重复弹幕 | 「录制文件」单文件去重，先预览再执行；分析页支持批量。产物为 `.dedup.jsonl`，原文件永不覆盖 |
 | 重点盯某个人 | 分析页活跃用户一键「加关心」，去重时该用户弹幕全部保留并打 `cared` 标记 |
@@ -192,7 +193,7 @@ python -m recorder.cli --help
 
 | 路径 | 内容 |
 | --- | --- |
-| `records/{主播目录}/live_YYYYMMDD.jsonl` | 弹幕、SC、礼物、人气与场次头 |
+| `records/{主播目录}/live_YYYYMMDD_HHMM.jsonl` | 弹幕、SC、礼物、人气与场次头；一场一文件，同一场短暂掉线续写 |
 | `weak_label/{主播目录}/weak_YYYYMMDD.jsonl` | 房管处置弱标签 |
 | `video/{主播目录}/live_*.flv` | 视频直录分段（纯净流，不烧弹幕） |
 | `video/{主播目录}/live_*.ass` | 旁挂弹幕字幕，VLC / mpv 可加载、可开关 |
@@ -200,7 +201,9 @@ python -m recorder.cli --help
 | `video/{主播目录}/live_*.ai.json` | AI 高能解读结果缓存 |
 | `video/{主播目录}/clip_<秒>.flv` | ffmpeg 无损秒切出的片段 |
 
-`live_YYYYMMDD.jsonl` 每行一个 JSON 对象：
+`live_YYYYMMDD_HHMM.jsonl` 每行一个 JSON 对象。文件名取开播落盘时刻，一场一直播一个文件：
+同一场短暂掉线恢复（30 分钟内、标题与开播时间一致）续写原文件，换了标题或开播时间就另起文件，
+同一天多场不会混在一起。旧版本按天命名的 `live_YYYYMMDD.jsonl` 保持原样，可直接继续读取与统计。
 
 - `session_header`：文件首行，记录房间号、主播、直播标题、`cover_url`、`live_start` 与采集时间。
 - `danmaku`：`text` / `uid_anon` / `uname_anon` / `medal`（粉丝牌名与等级）/ `ts` / `mode`。
@@ -209,7 +212,7 @@ python -m recorder.cli --help
 - `gift`：`gift_name` / `num` / `coin_type`（`gold` / `silver`）/ `total_coin`（金瓜子）/ `discount_price`；只有 `gold` 的 `total_coin / 1000` 计入营收。
 - `moderation_event`：房管拉黑 / 禁言事件，含 `suspect_danmaku` 与 `context_before`。弱标签不是金标准，可能误封或是广告剧透，使用前需人工判断。
 
-去重产物 `live_YYYYMMDD.dedup.jsonl` 与原文件同目录、同格式；命中关心名单的弹幕行追加 `"cared": true`。旧文件的弹幕行可能没有 `uid_anon`，此时独立观众数按掩码昵称估算，会偏低。
+去重产物 `live_YYYYMMDD_HHMM.dedup.jsonl` 与原文件同目录、同格式；命中关心名单的弹幕行追加 `"cared": true`。旧文件的弹幕行可能没有 `uid_anon`，此时独立观众数按掩码昵称估算，会偏低。
 
 ## 常见问题
 
