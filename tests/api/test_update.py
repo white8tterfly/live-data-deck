@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -247,8 +249,8 @@ def test_update_apply_requires_shutdown_hook(client, monkeypatch):
     assert "不支持自动重启" in r.json()["detail"]
 
 
-def test_update_apply_spawns_and_shutdowns(client, monkeypatch, isolated_paths):
-    """升级包校验通过后拉起替换脚本，并调用服务停机回调。"""
+def _ready_package():
+    """在隔离目录造一个已校验、可升级的包，并把任务置为 ready。"""
     payload = b"zip-bytes"
     digest = hashlib.sha256(payload).hexdigest()
     info = _info("9.9.9", sha=digest)
@@ -257,15 +259,96 @@ def test_update_apply_spawns_and_shutdowns(client, monkeypatch, isolated_paths):
     target.write_bytes(payload)
     updater._save_state({"last_check_at": 1.0, "latest": info})
     updater._set_job(state="ready", progress=100, version="9.9.9")
+    return info
+
+
+def test_update_apply_spawns_and_shutdowns(client, monkeypatch, isolated_paths):
+    """升级包校验通过、脚本确认启动后，才拉起并调用服务停机回调。"""
+    _ready_package()
 
     spawned, stopped = [], []
+
+    class _FakeProc:
+        def kill(self):
+            pass
+
+    def fake_popen(cmd, **kw):
+        spawned.append(cmd)
+        # 模拟替换脚本起来后的首行日志，握手才会判定成功
+        log = updater.download_dir() / updater._APPLY_LOG
+        log.write_text(f"waiter started, parent pid {os.getpid()}\n",
+                       encoding="utf-8-sig")
+        return _FakeProc()
+
     monkeypatch.setattr(updater, "auto_supported", lambda: True)
     monkeypatch.setattr(updater, "_probe_writable", lambda folder: None)
-    monkeypatch.setattr(updater.subprocess, "Popen",
-                        lambda cmd, **kw: spawned.append(cmd))
+    monkeypatch.setattr(updater.subprocess, "Popen", fake_popen)
     client.app.state.request_shutdown = lambda: stopped.append(1)
 
     r = client.post("/api/update/apply")
     assert r.status_code == 200
     assert spawned and stopped
     assert updater.get_job()["state"] == "applying"
+
+
+def test_update_apply_aborts_when_script_never_starts(client, monkeypatch, isolated_paths):
+    """脚本没写启动日志时不能停机：清理脚本、任务回到 ready、程序继续运行。"""
+    info = _ready_package()
+
+    killed, stopped = [], []
+
+    class _FakeProc:
+        def kill(self):
+            killed.append(1)
+
+    monkeypatch.setattr(updater, "auto_supported", lambda: True)
+    monkeypatch.setattr(updater, "_probe_writable", lambda folder: None)
+    monkeypatch.setattr(updater, "_APPLY_START_TIMEOUT", 0.2)
+    monkeypatch.setattr(updater, "_launch_apply", lambda cmd, folder: _FakeProc())
+    client.app.state.request_shutdown = lambda: stopped.append(1)
+
+    r = client.post("/api/update/apply")
+    assert r.status_code == 400
+    assert "替换脚本没有成功启动" in r.json()["detail"]
+    assert killed and not stopped
+    assert updater.get_job()["state"] == "ready"
+    assert not (updater.download_dir() / updater._APPLY_SCRIPT).exists()
+    assert (updater.download_dir() / info["asset"]["name"]).is_file()
+
+
+def test_launch_apply_uses_breakaway_flag(monkeypatch):
+    """替换脚本以脱离作业对象的方式启动。"""
+    seen = {}
+
+    class _FakeProc:
+        pass
+
+    def fake_popen(cmd, **kw):
+        seen.update(kw)
+        return _FakeProc()
+
+    monkeypatch.setattr(updater.subprocess, "Popen", fake_popen)
+    updater._launch_apply(["powershell.exe"], Path("C:/tmp"))
+    assert seen["creationflags"] & updater._BREAKAWAY_FROM_JOB
+
+
+def test_launch_apply_reports_oserror(monkeypatch):
+    """CreateProcess 失败时给出可读错误，而不是让流程继续走。"""
+    def boom(cmd, **kw):
+        raise OSError(5, "Access denied")
+
+    monkeypatch.setattr(updater.subprocess, "Popen", boom)
+    with pytest.raises(updater.UpdateError):
+        updater._launch_apply(["powershell.exe"], Path("C:/tmp"))
+
+
+def test_wait_apply_started_ignores_stale_log(tmp_path):
+    """只认本次进程号，上一次失败留下的日志不能算启动成功。"""
+    log = tmp_path / updater._APPLY_LOG
+    log.write_text("waiter started, parent pid 12345\n", encoding="utf-8-sig")
+    assert updater._wait_apply_started(log, 0.2) is False
+
+
+def test_apply_script_skips_wait_for_zero_pid():
+    """WaitPid=0 时脚本直接替换，便于手动补跑。"""
+    assert "if ($WaitPid -gt 0)" in updater._APPLY_PS1

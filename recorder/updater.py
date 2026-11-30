@@ -33,6 +33,11 @@ DOWNLOAD_TIMEOUT = httpx.Timeout(30.0, connect=15.0, read=120.0)
 _STATE_NAME = "update_state.json"
 _DOWNLOAD_DIR = "update"
 _APPLY_SCRIPT = "apply_update.ps1"
+_APPLY_LOG = "apply.log"
+# 拉起脚本后等确认的时间：PowerShell 冷启动通常在 1 秒内，留足磁盘与杀软扫描的余量
+_APPLY_START_TIMEOUT = 8.0
+# 让子进程脱离父进程所在的作业对象，否则父进程退出时可能被连带结束
+_BREAKAWAY_FROM_JOB = 0x01000000
 _MAX_NOTES = 6000
 
 
@@ -446,15 +451,17 @@ function Write-Log([string]$text) {
 }
 
 Write-Log "waiter started, parent pid $WaitPid"
-$deadline = (Get-Date).AddMinutes(3)
-while ((Get-Date) -lt $deadline) {
-    $proc = Get-Process -Id $WaitPid -ErrorAction SilentlyContinue
-    if (-not $proc) { break }
-    Start-Sleep -Milliseconds 300
-}
-if (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) {
-    Write-Log "parent did not exit in time, abort"
-    exit 1
+if ($WaitPid -gt 0) {
+    $deadline = (Get-Date).AddMinutes(3)
+    while ((Get-Date) -lt $deadline) {
+        $proc = Get-Process -Id $WaitPid -ErrorAction SilentlyContinue
+        if (-not $proc) { break }
+        Start-Sleep -Milliseconds 300
+    }
+    if (Get-Process -Id $WaitPid -ErrorAction SilentlyContinue) {
+        Write-Log "parent did not exit in time, abort"
+        exit 1
+    }
 }
 Start-Sleep -Milliseconds 800
 
@@ -520,8 +527,44 @@ def _write_apply_script() -> Path:
     return path
 
 
+def _launch_apply(cmd: list[str], install_dir: Path) -> subprocess.Popen:
+    """以脱离父进程的方式拉起替换脚本。
+
+    子进程必须活过父进程退出，否则脚本会在替换前被一起结束。带
+    CREATE_BREAKAWAY_FROM_JOB 是为了跳出父进程所在作业对象；如果作业对象
+    禁止脱离，CreateProcess 会直接报权限错误，这里转成可读提示而不是静默失效。
+    """
+    flags = (getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+             | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+             | _BREAKAWAY_FROM_JOB)
+    try:
+        return subprocess.Popen(cmd, close_fds=True, creationflags=flags,
+                                cwd=str(install_dir))
+    except OSError as e:
+        raise UpdateError(
+            f"无法启动升级脚本（可能被安全软件或作业对象拦截）：{e}") from e
+
+
+def _wait_apply_started(log_path: Path, timeout: float) -> bool:
+    """等替换脚本写下第一行日志，确认它真的跑起来了。
+
+    只认本次进程号，避免上一次失败残留的日志被误判为启动成功。
+    """
+    marker = f"parent pid {os.getpid()}"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            text = log_path.read_text(encoding="utf-8-sig", errors="ignore")
+        except OSError:
+            text = ""
+        if marker in text:
+            return True
+        time.sleep(0.1)
+    return False
+
+
 def apply_update() -> dict:
-    """校验已下载的升级包，拉起替换脚本；调用方随后负责触发服务停机。"""
+    """校验已下载的升级包，拉起替换脚本并确认启动；调用方随后负责服务停机。"""
     if not auto_supported():
         raise UpdateError("仅 Windows 绿色版支持自动升级，请到发布页手动下载")
     job = get_job()
@@ -554,15 +597,15 @@ def apply_update() -> dict:
         "-InstallDir", str(install_dir),
         "-ExeName", Path(sys.executable).name,
     ]
-    flags = 0
-    if os.name == "nt":
-        flags = (getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-                 | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
-    try:
-        subprocess.Popen(cmd, close_fds=True, creationflags=flags,
-                         cwd=str(install_dir))
-    except OSError as e:
-        raise UpdateError(f"无法启动升级脚本：{e}") from e
+    proc = _launch_apply(cmd, install_dir)
+    if not _wait_apply_started(download_dir() / _APPLY_LOG, _APPLY_START_TIMEOUT):
+        # 脚本没起来就不能停服务：停掉可能的僵尸子进程，保留升级包供重试
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        _cleanup(script)
+        raise UpdateError("替换脚本没有成功启动，程序未退出；请重试，或到发布页手动下载升级")
     _set_job(state="applying", progress=100,
              message="正在退出并替换文件，程序即将自动重启")
     return {"ok": True, "message": "正在退出并替换文件，程序即将自动重启"}
