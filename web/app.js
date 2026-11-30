@@ -2766,7 +2766,101 @@ function setUpgradeBadge(on) {
   if (badge) badge.title = on ? '发现新版本，点击查看并升级' : VER_TITLE;
 }
 
-/* 渲染更新面板；只改文本与显隐，发布说明一律用 textContent 防注入 */
+/* 发布说明行内格式：先整体转义，再套用有限的 Markdown 标记，远端文本里的标签不会生效 */
+function notesInline(raw) {
+  let s = fmt.esc(raw);
+  const codes = [];
+  s = s.replace(/`([^`]+)`/g, (_, c) => `\u0001${codes.push(c) - 1}\u0001`);
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, text, url) => (
+    /^https?:\/\//i.test(url)
+      ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${text}</a>`
+      : m));
+  return s.replace(/\u0001(\d+)\u0001/g, (_, i) => `<code>${codes[+i]}</code>`);
+}
+
+/* 把 GitHub Release 正文（Markdown 子集）转成安全 HTML：标题 / 列表 / 代码块 / 分隔线 / 段落 */
+function renderNotesMarkdown(src) {
+  const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
+  const html = [];
+  const lists = [];
+  let para = [];
+  let code = null;
+
+  const closeList = () => {
+    while (lists.length) html.push(`</li></${lists.pop().tag}>`);
+  };
+  const flushPara = () => {
+    if (!para.length) return;
+    html.push(`<p>${notesInline(para.join(' '))}</p>`);
+    para = [];
+  };
+
+  for (const line of lines) {
+    if (code) {
+      if (/^\s*```/.test(line)) {
+        html.push(`<pre><code>${fmt.esc(code.join('\n'))}</code></pre>`);
+        code = null;
+      } else {
+        code.push(line);
+      }
+      continue;
+    }
+    if (/^\s*```/.test(line)) {
+      flushPara(); closeList(); code = [];
+      continue;
+    }
+    if (!line.trim()) { flushPara(); continue; }
+
+    const h = line.match(/^(#{1,6})\s+(.+)$/);
+    if (h) {
+      flushPara(); closeList();
+      const lv = Math.min(h[1].length, 6);
+      html.push(`<h${lv}>${notesInline(h[2])}</h${lv}>`);
+      continue;
+    }
+    if (/^\s*(---|\*\*\*|___)\s*$/.test(line)) {
+      flushPara(); closeList(); html.push('<hr>');
+      continue;
+    }
+    const q = line.match(/^\s*>\s?(.*)$/);
+    if (q) {
+      flushPara(); closeList();
+      html.push(`<blockquote>${notesInline(q[1])}</blockquote>`);
+      continue;
+    }
+    const li = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+    if (li) {
+      flushPara();
+      const indent = li[1].replace(/\t/g, '    ').length;
+      const tag = /^\d/.test(li[2]) ? 'ol' : 'ul';
+      while (lists.length && indent < lists[lists.length - 1].indent) {
+        html.push(`</li></${lists.pop().tag}>`);
+      }
+      const top = lists[lists.length - 1];
+      if (!top || indent > top.indent) {
+        html.push(`<${tag}><li>`);
+        lists.push({ tag, indent });
+      } else if (top.tag === tag) {
+        html.push('</li><li>');
+      } else {
+        html.push(`</li></${lists.pop().tag}><${tag}><li>`);
+        lists.push({ tag, indent });
+      }
+      html.push(notesInline(li[3]));
+      continue;
+    }
+    para.push(line.trim());
+  }
+  flushPara();
+  closeList();
+  if (code) html.push(`<pre><code>${fmt.esc(code.join('\n'))}</code></pre>`);
+  return html.join('');
+}
+
+/* 渲染更新面板；发布说明经 renderNotesMarkdown 转义后再上屏 */
 function renderUpdate(st) {
   if (!st) return;
   upd.last = st;
@@ -2830,7 +2924,7 @@ function renderUpdate(st) {
   const notes = $('#updNotes');
   if (latest && latest.notes) {
     notes.hidden = false;
-    $('#updNotesBody').textContent = latest.notes;
+    $('#updNotesBody').innerHTML = renderNotesMarkdown(latest.notes);
   } else {
     notes.hidden = true;
   }

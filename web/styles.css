@@ -412,10 +412,37 @@ body {
 }
 .upd-notes-title { margin-bottom: 6px; font-size: 12px; color: var(--text-3); }
 .upd-notes-body {
-  margin: 0; max-height: 260px; overflow: auto; white-space: pre-wrap;
-  word-break: break-word; font-family: var(--font); font-size: 13px;
+  max-height: 260px; overflow: auto;
+  word-break: break-word; font-size: 13px;
   line-height: 1.6; color: var(--text-2);
 }
+.upd-notes-body > :first-child { margin-top: 0; }
+.upd-notes-body > :last-child { margin-bottom: 0; }
+.upd-notes-body p { margin: 6px 0; }
+.upd-notes-body h1, .upd-notes-body h2, .upd-notes-body h3,
+.upd-notes-body h4, .upd-notes-body h5, .upd-notes-body h6 {
+  margin: 12px 0 6px; color: var(--text); font-size: 14px; line-height: 1.4;
+}
+.upd-notes-body h1, .upd-notes-body h2 { font-size: 16px; }
+.upd-notes-body h3, .upd-notes-body h4,
+.upd-notes-body h5, .upd-notes-body h6 { font-size: 13.5px; color: var(--text-2); }
+.upd-notes-body ul, .upd-notes-body ol { margin: 6px 0; padding-left: 20px; }
+.upd-notes-body li { margin: 3px 0; }
+.upd-notes-body code {
+  padding: 1px 5px; border-radius: 4px;
+  background: var(--panel-2); font-family: var(--mono); font-size: 12px;
+}
+.upd-notes-body pre {
+  margin: 8px 0; padding: 8px 10px; border-radius: var(--radius-sm);
+  background: var(--panel-2); overflow: auto;
+}
+.upd-notes-body pre code { padding: 0; background: none; }
+.upd-notes-body blockquote {
+  margin: 8px 0; padding-left: 10px;
+  border-left: 3px solid var(--border-soft); color: var(--text-3);
+}
+.upd-notes-body a { color: var(--primary-hi); }
+.upd-notes-body hr { margin: 10px 0; border: 0; border-top: 1px solid var(--border-soft); }
 
 /* 侧栏底部的退出入口：平时低调，悬停才转警示色（控制台隐藏后这是唯一的停机入口） */
 .foot-quit {
@@ -1124,6 +1151,8 @@ input[type="checkbox"]:checked::after { transform: translateX(16px); background:
 .form-row { margin-bottom: 15px; }
 .form-row:last-child { margin-bottom: 0; }
 .form-row label { display: block; font-size: 13px; color: var(--text-2); margin-bottom: 7px; }
+/* 战报目录与执行脚本的路径较长，输入框占满整行便于核对 */
+#setReportDir, #setReportHook { width: 100%; }
 .input-with-action { display: flex; gap: 8px; }
 .input-with-action .input { flex: 1; }
 .hint { font-size: 12px; color: var(--text-3); margin-top: 7px; line-height: 1.6; }
