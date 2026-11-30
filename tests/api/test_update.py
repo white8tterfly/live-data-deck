@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -55,6 +57,16 @@ def _wait_job(state, timeout=5.0):
             return job
         time.sleep(0.02)
     raise AssertionError(f"任务未在 {timeout}s 内进入 {state}：{updater.get_job()}")
+
+
+def _wait_until(pred, timeout=5.0):
+    """等一个即时条件成立，用于等后台线程调用停机回调等非任务状态事件。"""
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return False
 
 
 # 版本与发布信息解析
@@ -249,22 +261,41 @@ def test_update_apply_requires_shutdown_hook(client, monkeypatch):
     assert "不支持自动重启" in r.json()["detail"]
 
 
-def _ready_package():
+def _zip_bytes(version="9.9.9") -> bytes:
+    """造一个与发布包同构的最小 zip：顶层版本目录 + _internal + exe。"""
+    buf = io.BytesIO()
+    root = f"LiveDataDeck-{version}-windows-x64/"
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(root + "_internal/base_library.zip", b"x" * 256)
+        zf.writestr(root + "_internal/python310.dll", b"d" * 128)
+        zf.writestr(root + "LiveDataDeck.exe", b"exe")
+    return buf.getvalue()
+
+
+def _ready_package(version="9.9.9"):
     """在隔离目录造一个已校验、可升级的包，并把任务置为 ready。"""
-    payload = b"zip-bytes"
+    payload = _zip_bytes(version)
     digest = hashlib.sha256(payload).hexdigest()
-    info = _info("9.9.9", sha=digest)
+    info = _info(version, sha=digest)
     target = updater.download_dir() / info["asset"]["name"]
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(payload)
     updater._save_state({"last_check_at": 1.0, "latest": info})
-    updater._set_job(state="ready", progress=100, version="9.9.9")
+    updater._set_job(state="ready", progress=100, version=version)
     return info
 
 
+def _install_path(isolated_paths) -> Path:
+    """测试用安装目录：与配置文件同级的临时目录。"""
+    folder = Path(isolated_paths["config_dir"]).parent / "install"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
 def test_update_apply_spawns_and_shutdowns(client, monkeypatch, isolated_paths):
-    """升级包校验通过、脚本确认启动后，才拉起并调用服务停机回调。"""
+    """升级包解压完成、脚本确认启动后，才拉起并调用服务停机回调。"""
     _ready_package()
+    install = _install_path(isolated_paths)
 
     spawned, stopped = [], []
 
@@ -281,19 +312,26 @@ def test_update_apply_spawns_and_shutdowns(client, monkeypatch, isolated_paths):
         return _FakeProc()
 
     monkeypatch.setattr(updater, "auto_supported", lambda: True)
+    monkeypatch.setattr(updater, "_install_dir", lambda: install)
     monkeypatch.setattr(updater, "_probe_writable", lambda folder: None)
     monkeypatch.setattr(updater.subprocess, "Popen", fake_popen)
     client.app.state.request_shutdown = lambda: stopped.append(1)
 
     r = client.post("/api/update/apply")
     assert r.status_code == 200
+    assert r.json()["job"]["state"] in ("extracting", "prepared", "applying")
+    job = _wait_job("applying")
+    assert _wait_until(lambda: bool(stopped))
     assert spawned and stopped
-    assert updater.get_job()["state"] == "applying"
+    assert job["message"].startswith("正在退出并替换文件")
+    # 解压产物带就绪标记，供替换脚本同盘改名
+    assert (install / updater._STAGING_NAME / updater._STAGING_MARKER).is_file()
 
 
 def test_update_apply_aborts_when_script_never_starts(client, monkeypatch, isolated_paths):
-    """脚本没写启动日志时不能停机：清理脚本、任务回到 ready、程序继续运行。"""
+    """脚本没写启动日志时不能停机：清理脚本、任务回到 ready、暂存保留供重试。"""
     info = _ready_package()
+    install = _install_path(isolated_paths)
 
     killed, stopped = [], []
 
@@ -302,18 +340,81 @@ def test_update_apply_aborts_when_script_never_starts(client, monkeypatch, isola
             killed.append(1)
 
     monkeypatch.setattr(updater, "auto_supported", lambda: True)
+    monkeypatch.setattr(updater, "_install_dir", lambda: install)
     monkeypatch.setattr(updater, "_probe_writable", lambda folder: None)
     monkeypatch.setattr(updater, "_APPLY_START_TIMEOUT", 0.2)
     monkeypatch.setattr(updater, "_launch_apply", lambda cmd, folder: _FakeProc())
     client.app.state.request_shutdown = lambda: stopped.append(1)
 
     r = client.post("/api/update/apply")
-    assert r.status_code == 400
-    assert "替换脚本没有成功启动" in r.json()["detail"]
+    assert r.status_code == 200
+    job = _wait_job("ready")
     assert killed and not stopped
-    assert updater.get_job()["state"] == "ready"
+    assert "重试" in job["message"]
     assert not (updater.download_dir() / updater._APPLY_SCRIPT).exists()
     assert (updater.download_dir() / info["asset"]["name"]).is_file()
+    assert (install / updater._STAGING_NAME / updater._STAGING_MARKER).is_file()
+
+
+def test_update_apply_reuses_staged_package(client, monkeypatch, isolated_paths):
+    """上次拉起脚本失败留下的暂存包可直接复用，不重复解压。"""
+    info = _ready_package()
+    install = _install_path(isolated_paths)
+    staging = install / updater._STAGING_NAME
+    pkg = staging / "LiveDataDeck-9.9.9-windows-x64"
+    (pkg / "_internal").mkdir(parents=True)
+    (staging / updater._STAGING_MARKER).write_text(
+        info["sha256"], encoding="utf-8")
+
+    stopped = []
+
+    def boom(*args, **kwargs):
+        raise AssertionError("已就绪的暂存包不应再次解压")
+
+    class _FakeProc:
+        def kill(self):
+            pass
+
+    def fake_popen(cmd, **kw):
+        (updater.download_dir() / updater._APPLY_LOG).write_text(
+            f"waiter started, parent pid {os.getpid()}\n", encoding="utf-8-sig")
+        return _FakeProc()
+
+    monkeypatch.setattr(updater, "auto_supported", lambda: True)
+    monkeypatch.setattr(updater, "_install_dir", lambda: install)
+    monkeypatch.setattr(updater, "_probe_writable", lambda folder: None)
+    monkeypatch.setattr(updater, "_extract_zip", boom)
+    monkeypatch.setattr(updater.subprocess, "Popen", fake_popen)
+    client.app.state.request_shutdown = lambda: stopped.append(1)
+
+    r = client.post("/api/update/apply")
+    assert r.status_code == 200
+    _wait_job("applying")
+    assert _wait_until(lambda: bool(stopped))
+
+
+def test_extract_zip_reports_progress(tmp_path):
+    """解压按字节回调进度，结束后进度等于总大小。"""
+    payload = _zip_bytes()
+    zip_path = tmp_path / "pkg.zip"
+    zip_path.write_bytes(payload)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    seen = []
+
+    updater._extract_zip(zip_path, dest, lambda done, total: seen.append((done, total)))
+
+    assert seen and seen[-1][0] == seen[-1][1]
+    root = dest / "LiveDataDeck-9.9.9-windows-x64"
+    assert (root / "_internal" / "base_library.zip").is_file()
+    assert updater._package_root(dest) == root
+
+
+def test_apply_script_uses_rename_swap():
+    """替换脚本不再解压，靠同盘改名完成 _internal 交换。"""
+    assert "Expand-Archive" not in updater._APPLY_PS1
+    assert "$Staging" in updater._APPLY_PS1
+    assert "Move-Item" in updater._APPLY_PS1
 
 
 def test_launch_apply_uses_breakaway_flag(monkeypatch):

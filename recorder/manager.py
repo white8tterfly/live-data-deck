@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import locale
 import re
 import subprocess
 import time
@@ -40,6 +41,27 @@ def _safe_filename_part(text: str) -> str:
 def _render_hook_command(template: str, png_path) -> str:
     """把命令模板里的 {png} 换成战报绝对路径；其余内容原样保留。"""
     return template.replace("{png}", str(png_path))
+
+
+def _decode_hook_output(raw: bytes | None) -> str:
+    """解码战报脚本的 stdout / stderr。
+
+    脚本输出编码并不统一：新工具多写 UTF-8，cmd 内建命令走系统控制台代码页。
+    先按 UTF-8 严格解码，失败再退回系统本地编码，最后用替换字符兜底，
+    避免把一种编码的字节按另一种解码成乱码。
+    """
+    if not raw:
+        return ""
+    encodings = ["utf-8"]
+    local = locale.getpreferredencoding(False) or "mbcs"
+    if local.lower().replace("-", "") not in ("utf8", "utf8sig"):
+        encodings.append(local)
+    for enc in encodings:
+        try:
+            return raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", errors="replace")
 
 
 class RecorderManager:
@@ -322,7 +344,7 @@ class RecorderManager:
         try:
             proc = await asyncio.to_thread(
                 subprocess.run, cmd, shell=True, capture_output=True,
-                text=True, errors="replace", timeout=REPORT_HOOK_TIMEOUT_SEC)
+                timeout=REPORT_HOOK_TIMEOUT_SEC)
         except subprocess.TimeoutExpired:
             self.bus.log("warning",
                          f"[{rt.vup}] 战报脚本超时"
@@ -333,7 +355,8 @@ class RecorderManager:
                          f"[{rt.vup}] 战报脚本启动失败："
                          f"{type(e).__name__}: {str(e)[:120]}", rt.room_id)
             return
-        output = f"{proc.stdout or ''}{proc.stderr or ''}".strip()
+        output = (_decode_hook_output(proc.stdout)
+                  + _decode_hook_output(proc.stderr)).strip()
         tail = f"：{output[-300:]}" if output else ""
         if proc.returncode == 0:
             self.bus.log("info", f"[{rt.vup}] 战报脚本执行完成{tail}", rt.room_id)

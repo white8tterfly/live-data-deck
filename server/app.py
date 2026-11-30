@@ -222,22 +222,21 @@ def create_app() -> FastAPI:
 
     @app.post("/api/update/apply")
     async def update_apply():
-        """校验升级包后拉起替换脚本，并触发服务停机让脚本接管文件替换。
+        """校验升级包后启动后台解压，解压完成由后台线程拉起替换脚本并触发停机。
 
         替换脚本依赖 run.py 注册的优雅停机回调；没有该回调（例如被其他
         ASGI 启动器托管）时不启动脚本，要求用户手动升级，避免脚本空等到超时。
-        apply_update 里要等脚本确认启动（最长数秒），放线程池执行以免卡住事件循环。
+        校验含整包 SHA256，放线程池执行；解压进度通过状态接口轮询，不阻塞事件循环。
         """
         shutdown = getattr(app.state, "request_shutdown", None)
         if shutdown is None:
             raise HTTPException(status_code=400,
                                 detail="当前启动方式不支持自动重启，请手动关闭程序后重新打开")
         try:
-            result = await asyncio.to_thread(updater_mod.apply_update)
+            job = await asyncio.to_thread(updater_mod.apply_update, shutdown)
         except updater_mod.UpdateError as e:
             raise HTTPException(status_code=400, detail=str(e))
-        shutdown()
-        return result
+        return {"ok": True, "job": job}
 
     # 房间管理
     def _target_payload(t) -> dict:

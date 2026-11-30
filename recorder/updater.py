@@ -5,7 +5,8 @@ SHA256 校验才会被安装。自动替换只对 Windows 绿色版（PyInstalle
 源码运行时仅提供检查结果。
 
 替换由外部 PowerShell 脚本接力完成：正在运行的 exe 与 `_internal` 被系统占用，
-脚本等待本进程退出后解压覆盖，失败则回滚旧文件并重新拉起程序。
+升级包在程序退出前先解压到安装目录内的暂存目录（可显示进度），脚本等本进程退出后
+用同盘改名完成替换，失败则回滚旧文件并重新拉起程序。
 """
 from __future__ import annotations
 
@@ -13,10 +14,12 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 import httpx
@@ -34,6 +37,9 @@ _STATE_NAME = "update_state.json"
 _DOWNLOAD_DIR = "update"
 _APPLY_SCRIPT = "apply_update.ps1"
 _APPLY_LOG = "apply.log"
+# 解压暂存目录放在安装目录内，和 _internal 同盘，替换时才能用改名代替复制
+_STAGING_NAME = "_update_staging"
+_STAGING_MARKER = ".ldd-staging-ready"
 # 拉起脚本后等确认的时间：PowerShell 冷启动通常在 1 秒内，留足磁盘与杀软扫描的余量
 _APPLY_START_TIMEOUT = 8.0
 # 让子进程脱离父进程所在的作业对象，否则父进程退出时可能被连带结束
@@ -276,7 +282,8 @@ def get_job() -> dict:
 
 def _job_busy() -> bool:
     with _job_lock:
-        return _job["state"] in ("downloading", "verifying", "applying")
+        return _job["state"] in ("downloading", "verifying", "extracting",
+                                 "prepared", "applying")
 
 
 def auto_supported() -> bool:
@@ -433,9 +440,81 @@ def _probe_writable(folder: Path) -> None:
         _cleanup(probe)
 
 
+def _install_dir() -> Path:
+    """冻结运行时的程序目录；测试里替换成临时目录。"""
+    return Path(sys.executable).resolve().parent
+
+
+def _clean_dir(path: Path) -> None:
+    """递归删除目录；目录不存在或个别文件被占用时忽略，交给下次覆盖。"""
+    try:
+        shutil.rmtree(path)
+    except OSError:
+        pass
+
+
+def _staging_dir(install_dir: Path) -> Path:
+    """升级包解压暂存目录，固定放在安装目录内以保证与 `_internal` 同盘。"""
+    return install_dir / _STAGING_NAME
+
+
+def _package_root(folder: Path) -> Path | None:
+    """找到解压结果里含 `_internal` 的目录。
+
+    发布包通常多一层 `LiveDataDeck-<版本>-windows-x64/`，也兼容直接以 `_internal`
+    为根打包的情况；都找不到说明包结构不对。
+    """
+    if (folder / "_internal").is_dir():
+        return folder
+    try:
+        children = [p for p in folder.iterdir() if p.is_dir()]
+    except OSError:
+        return None
+    for child in children:
+        if (child / "_internal").is_dir():
+            return child
+    return None
+
+
+def _staging_ready(install_dir: Path, expected_sha: str) -> Path | None:
+    """暂存目录已完整解压且对应同一个升级包时返回包根目录。
+
+    就绪标记在解压全部成功后才写入；中途失败留下的半成品不会被误用。
+    """
+    staging = _staging_dir(install_dir)
+    try:
+        if (staging / _STAGING_MARKER).read_text(encoding="utf-8").strip() != expected_sha:
+            return None
+    except OSError:
+        return None
+    return _package_root(staging)
+
+
+def _extract_zip(zip_path: Path, dest: Path, on_progress) -> None:
+    """把升级包解压到 dest，按已解压字节数回调进度。
+
+    标准库 zipfile 比 PowerShell 的 Expand-Archive 快得多；`ZipFile.extract`
+    会清洗绝对路径与 `..` 片段，不会把文件写到 dest 之外。
+    """
+    with zipfile.ZipFile(zip_path) as zf:
+        members = [m for m in zf.infolist() if not m.is_dir()]
+        total = sum(m.file_size for m in members) or 1
+        done = 0
+        last = 0.0
+        for member in members:
+            zf.extract(member, dest)
+            done += member.file_size
+            now = time.monotonic()
+            if now - last >= 0.2:
+                last = now
+                on_progress(done, total)
+        on_progress(done, total)
+
+
 _APPLY_PS1 = r"""param(
     [Parameter(Mandatory = $true)][int]$WaitPid,
     [Parameter(Mandatory = $true)][string]$Zip,
+    [Parameter(Mandatory = $true)][string]$Staging,
     [Parameter(Mandatory = $true)][string]$InstallDir,
     [Parameter(Mandatory = $true)][string]$ExeName
 )
@@ -466,33 +545,34 @@ if ($WaitPid -gt 0) {
 Start-Sleep -Milliseconds 800
 
 $exePath = Join-Path $InstallDir $ExeName
-$tmp = Join-Path $env:TEMP ("ldd-update-" + [guid]::NewGuid().ToString("N"))
 $backup = Join-Path $InstallDir ("_update_backup_" + (Get-Date -Format "yyyyMMddHHmmss"))
+$applied = $false
 
 Get-ChildItem -LiteralPath $InstallDir -Directory -Filter "_update_backup_*" -ErrorAction SilentlyContinue |
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
 try {
-    Expand-Archive -LiteralPath $Zip -DestinationPath $tmp -Force
-    $pkg = Get-ChildItem -LiteralPath $tmp -Directory | Select-Object -First 1
-    if (-not $pkg) { throw "package root folder missing" }
-    $src = $pkg.FullName
-    Write-Log "package extracted to $src"
-
+    if (-not (Test-Path -LiteralPath (Join-Path $Staging "_internal"))) {
+        throw "staged package incomplete"
+    }
     New-Item -ItemType Directory -Force -Path $backup | Out-Null
+    # 同盘改名：旧 _internal 挪进备份、暂存 _internal 挪进安装目录，都不复制文件内容
     Move-Item -LiteralPath (Join-Path $InstallDir "_internal") -Destination (Join-Path $backup "_internal")
     Copy-Item -LiteralPath $exePath -Destination (Join-Path $backup $ExeName) -Force
+    Move-Item -LiteralPath (Join-Path $Staging "_internal") -Destination (Join-Path $InstallDir "_internal")
     Write-Log "old files backed up to $backup"
 
-    Copy-Item -LiteralPath (Join-Path $src "_internal") -Destination (Join-Path $InstallDir "_internal") -Recurse -Force
-    Copy-Item -LiteralPath (Join-Path $src "LiveDataDeck.exe") -Destination $exePath -Force
+    $srcExe = Join-Path $Staging $ExeName
+    if (-not (Test-Path -LiteralPath $srcExe)) { $srcExe = Join-Path $Staging "LiveDataDeck.exe" }
+    if (-not (Test-Path -LiteralPath $srcExe)) { throw "package exe missing" }
+    Copy-Item -LiteralPath $srcExe -Destination $exePath -Force
     foreach ($name in @("使用说明.txt", "LICENSE", "NOTICE")) {
-        $from = Join-Path $src $name
+        $from = Join-Path $Staging $name
         if (Test-Path -LiteralPath $from) {
             Copy-Item -LiteralPath $from -Destination (Join-Path $InstallDir $name) -Force
         }
     }
-    Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
+    $applied = $true
     Write-Log "update applied"
 }
 catch {
@@ -503,10 +583,9 @@ catch {
         Copy-Item -LiteralPath (Join-Path $backup $ExeName) -Destination $exePath -Force
         Write-Log "rolled back to previous version"
     }
-    Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
 }
 finally {
-    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $Staging -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $Zip -Force -ErrorAction SilentlyContinue
 }
 
@@ -514,6 +593,9 @@ if (Test-Path -LiteralPath $exePath) {
     Start-Process -FilePath $exePath -WorkingDirectory $InstallDir
     Write-Log "restarted $ExeName"
 }
+# 新版本起来以后再删旧目录，缩短停机窗口
+Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
+if ($applied) { Write-Log "backup removed" }
 Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
 """
 
@@ -563,10 +645,16 @@ def _wait_apply_started(log_path: Path, timeout: float) -> bool:
     return False
 
 
-def apply_update() -> dict:
-    """校验已下载的升级包，拉起替换脚本并确认启动；调用方随后负责服务停机。"""
+def apply_update(shutdown) -> dict:
+    """校验升级包后在后台解压，解压完成即拉起替换脚本并请求停机。
+
+    校验（含重新计算 SHA256）保持同步，失败直接抛给接口；解压与握手放到后台线程，
+    接口立即返回任务状态，前端轮询查看解压进度。
+    """
     if not auto_supported():
         raise UpdateError("仅 Windows 绿色版支持自动升级，请到发布页手动下载")
+    if _job_busy():
+        raise UpdateError("升级任务正在进行")
     job = get_job()
     if job["state"] != "ready":
         raise UpdateError("升级包尚未下载完成")
@@ -586,26 +674,82 @@ def apply_update() -> dict:
         _set_job(state="idle", progress=0, message="", error="")
         raise UpdateError("升级包校验失败，已删除，请重新下载")
 
-    install_dir = Path(sys.executable).resolve().parent
+    install_dir = _install_dir()
     _probe_writable(install_dir)
-    script = _write_apply_script()
-    cmd = [
-        "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-        "-WindowStyle", "Hidden", "-File", str(script),
-        "-WaitPid", str(os.getpid()),
-        "-Zip", str(zip_path),
-        "-InstallDir", str(install_dir),
-        "-ExeName", Path(sys.executable).name,
-    ]
-    proc = _launch_apply(cmd, install_dir)
-    if not _wait_apply_started(download_dir() / _APPLY_LOG, _APPLY_START_TIMEOUT):
-        # 脚本没起来就不能停服务：停掉可能的僵尸子进程，保留升级包供重试
-        try:
-            proc.kill()
-        except OSError:
-            pass
-        _cleanup(script)
-        raise UpdateError("替换脚本没有成功启动，程序未退出；请重试，或到发布页手动下载升级")
-    _set_job(state="applying", progress=100,
-             message="正在退出并替换文件，程序即将自动重启")
-    return {"ok": True, "message": "正在退出并替换文件，程序即将自动重启"}
+    staged = _staging_ready(install_dir, expected) is not None
+    _set_job(state="prepared" if staged else "extracting",
+             progress=100 if staged else 0, received=0, total=0,
+             message="升级文件已解压，正在切换文件" if staged else "正在解压升级包",
+             error="")
+    threading.Thread(target=_prepare_and_apply,
+                     args=(info, zip_path, install_dir, shutdown),
+                     daemon=True).start()
+    return get_job()
+
+
+def _prepare_and_apply(info: dict, zip_path: Path, install_dir: Path,
+                       shutdown) -> None:
+    """后台线程：解压升级包（复用已完成的暂存）→ 拉起替换脚本 → 请求停机。
+
+    任何一步失败都不停机：解压失败清掉半成品并置 error；脚本没起来则保留暂存目录，
+    任务回到 ready，用户重试时不会重新解压。
+    """
+    expected = str(info.get("sha256") or "").lower()
+    staging = _staging_dir(install_dir)
+    try:
+        pkg = _staging_ready(install_dir, expected)
+        if pkg is None:
+            _clean_dir(staging)
+            staging.mkdir(parents=True, exist_ok=True)
+            _set_job(state="extracting", progress=0, received=0, total=0,
+                     message="正在解压升级包")
+
+            def report(done: int, total: int) -> None:
+                pct = int(done * 100 / total) if total else 99
+                _set_job(progress=min(pct, 99), received=done, total=total)
+
+            _extract_zip(zip_path, staging, report)
+            pkg = _package_root(staging)
+            if pkg is None:
+                raise UpdateError("升级包结构不正确，缺少 _internal 目录")
+            if pkg != staging:
+                # 把发布包顶层目录的内容提到暂存根目录，脚本结束时能整目录清掉
+                for child in list(pkg.iterdir()):
+                    shutil.move(str(child), str(staging / child.name))
+                pkg.rmdir()
+                pkg = staging
+            (staging / _STAGING_MARKER).write_text(expected, encoding="utf-8")
+
+        _set_job(state="prepared", progress=100,
+                 message="升级文件已解压，正在切换文件")
+        script = _write_apply_script()
+        cmd = [
+            "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-WindowStyle", "Hidden", "-File", str(script),
+            "-WaitPid", str(os.getpid()),
+            "-Zip", str(zip_path),
+            "-Staging", str(pkg),
+            "-InstallDir", str(install_dir),
+            "-ExeName", Path(sys.executable).name,
+        ]
+        proc = _launch_apply(cmd, install_dir)
+        if not _wait_apply_started(download_dir() / _APPLY_LOG, _APPLY_START_TIMEOUT):
+            # 脚本没起来就不能停服务：停掉可能的僵尸子进程，保留暂存与升级包供重试
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            _cleanup(script)
+            _set_job(state="ready", progress=100,
+                     message="升级文件已解压，可直接重试", error="")
+            return
+        _set_job(state="applying", progress=100,
+                 message="正在退出并替换文件，程序即将自动重启")
+        shutdown()
+    except UpdateError as e:
+        _clean_dir(staging)
+        _set_job(state="error", progress=0, message="", error=str(e))
+    except Exception as e:
+        _clean_dir(staging)
+        _set_job(state="error", progress=0, message="",
+                 error=f"升级准备失败：{e}")

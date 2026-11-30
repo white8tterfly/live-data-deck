@@ -26,6 +26,7 @@ from typing import Callable
 import websockets
 
 from . import filters as F
+from . import gift_pb
 from . import protocol as P
 from . import storage
 from .config import Settings
@@ -547,35 +548,38 @@ def _handle_message(op: int, payload: bytes, session: LiveRoomSession,
                 "price": rec["price_rmb"], "ts": rec["ts"],
             })
 
-    elif cmd == "SEND_GIFT_V2":
+    elif cmd in ("SEND_GIFT_V2", "SEND_GIFT"):
         if not opts["record_gifts"]:
             return
-        d = msg.get("data", {})
-        uid = d.get("uid", 0)
-        gift_info = d.get("gift_info") if isinstance(d.get("gift_info"), dict) else {}
-        coin_type = (d.get("coin_type")
-                     or gift_info.get("coin_type", "")).lower()
-        rec = {
-            "_type": "gift",
-            "uid_anon": (F.anon_id(uid, salt) if uid and opts["anonymize"]
-                         else (str(uid) if uid else "")),
-            "uname_anon": (F.anon_name(d.get("uname", ""))
-                           if opts["anonymize"] else d.get("uname", "")),
-            "gift_id": d.get("gift_id", 0),
-            "gift_name": gift_info.get("name", "") or d.get("gift_name", ""),
-            "num": d.get("num", 1),
-            # 金瓜子计费：gold=付费(1000=¥1)，silver=免费礼物不计营收
-            "coin_type": coin_type,
-            "total_coin": d.get("total_coin", 0),
-            "discount_price": d.get("discount_price", 0),
-            "ts": int(time.time()),
-        }
+        # V2 的正文是 data.pb 里的 base64 protobuf，经典 SEND_GIFT 才是 JSON；
+        # 两种都交给 gift_pb 归一化，一条消息可能带多份礼物明细
+        gifts = gift_pb.decode_gift_data(msg.get("data") or {})
+        if not gifts:
+            return
         out_file = storage.ensure_out_file(session, rt, records_dir)
-        if out_file:
+        if not out_file:
+            return
+        for g in gifts:
+            uid = g["uid"]
+            rec = {
+                "_type": "gift",
+                "uid_anon": (F.anon_id(uid, salt) if uid and opts["anonymize"]
+                             else (str(uid) if uid else "")),
+                "uname_anon": (F.anon_name(g["uname"])
+                               if opts["anonymize"] else g["uname"]),
+                "gift_id": g["gift_id"],
+                "gift_name": g["gift_name"],
+                "num": g["num"],
+                # 金瓜子计费：gold=付费(1000=¥1)，silver=免费礼物不计营收
+                "coin_type": g["coin_type"],
+                "total_coin": g["total_coin"],
+                "discount_price": g["discount_price"],
+                "ts": g["timestamp"] or int(time.time()),
+            }
             storage.append_record(out_file, rec, rt, "gift")
             bus.emit("danmaku", {
                 "kind": "gift", "room_id": rt.room_id, "vup": rt.vup,
-                "text": f"赠送 {rec['gift_name'] or '礼物'} x{rec['num']}",
+                "text": f"赠送 {rec['gift_name']} x{rec['num']}",
                 "ts": rec["ts"],
             })
 

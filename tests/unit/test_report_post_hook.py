@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 from recorder import manager as manager_mod
@@ -92,6 +93,28 @@ def test_hook_receives_png_path(manager, tmp_path):
     asyncio.run(manager._run_report_hook(_new_rt(), png))
 
     assert any(str(png) in m for m in _messages(manager))
+
+
+def test_hook_output_utf8_decoded(manager, tmp_path):
+    """脚本输出 UTF-8 字节时，日志按 UTF-8 解码，不出现 GBK 乱码。"""
+    script = tmp_path / "hook_utf8.py"
+    script.write_text(
+        "import sys\n"
+        "sys.stdout.buffer.write('战报输出：成功'.encode('utf-8'))\n",
+        encoding="utf-8")
+    manager.settings.report_hook_cmd = f'"{sys.executable}" "{script}"'
+
+    asyncio.run(manager._run_report_hook(_new_rt(), Path("x.png")))
+
+    msgs = _messages(manager)
+    assert any("战报输出：成功" in m for m in msgs)
+    assert not any("鎴" in m or "锟" in m for m in msgs)
+
+
+def test_decode_hook_output_falls_back_on_invalid_utf8():
+    """非 UTF-8 字节不抛异常，仍能解出其中可读的 ASCII 部分。"""
+    text = manager_mod._decode_hook_output(b"\xff\xfe\x00abc")
+    assert "abc" in text
 
 
 def test_hook_empty_command_skips(manager):

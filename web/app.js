@@ -2863,10 +2863,12 @@ function renderNotesMarkdown(src) {
 /* 渲染更新面板；发布说明经 renderNotesMarkdown 转义后再上屏 */
 function renderUpdate(st) {
   if (!st) return;
+  const prevCurrent = upd.last ? upd.last.current : null;
   upd.last = st;
   const job = st.job || {};
   const latest = st.latest;
-  const busy = job.state === 'downloading' || job.state === 'verifying' || job.state === 'applying';
+  const busy = ['downloading', 'verifying', 'extracting', 'prepared', 'applying']
+    .includes(job.state);
 
   $('#updCurrent').textContent = 'v' + st.current;
   $('#updLatest').textContent = latest ? 'v' + latest.version : '—';
@@ -2886,6 +2888,10 @@ function renderUpdate(st) {
     text = `正在下载升级包 ${job.progress || 0}%`;
   } else if (job.state === 'verifying') {
     text = '正在校验升级包…';
+  } else if (job.state === 'extracting') {
+    text = `正在解压升级包 ${job.progress || 0}%`;
+  } else if (job.state === 'prepared') {
+    text = '正在切换升级文件…';
   } else if (job.state === 'ready') {
     text = '升级包已下载并通过校验';
   } else if (job.state === 'applying') {
@@ -2910,12 +2916,21 @@ function renderUpdate(st) {
   $('#updHint').textContent = hint;
 
   const progress = $('#updProgress');
-  if (job.state === 'downloading' || job.state === 'verifying') {
+  if (['downloading', 'verifying', 'extracting', 'prepared', 'applying'].includes(job.state)) {
     progress.hidden = false;
-    $('#updBar').style.width = (job.progress || 0) + '%';
-    $('#updProgressText').textContent = job.state === 'verifying'
-      ? '下载完成，正在校验完整性…'
-      : `${fmt.size(job.received)} / ${job.total ? fmt.size(job.total) : '未知大小'}`;
+    const done = job.state === 'prepared' || job.state === 'applying';
+    $('#updBar').style.width = (done ? 100 : (job.progress || 0)) + '%';
+    if (job.state === 'verifying') {
+      $('#updProgressText').textContent = '下载完成，正在校验完整性…';
+    } else if (job.state === 'extracting') {
+      $('#updProgressText').textContent = `${fmt.size(job.received)} / ${job.total ? fmt.size(job.total) : '解压中'}`;
+    } else if (job.state === 'prepared') {
+      $('#updProgressText').textContent = '解压完成，正在切换文件…';
+    } else if (job.state === 'applying') {
+      $('#updProgressText').textContent = '程序会自动重启，页面将自动重连';
+    } else {
+      $('#updProgressText').textContent = `${fmt.size(job.received)} / ${job.total ? fmt.size(job.total) : '未知大小'}`;
+    }
   } else {
     progress.hidden = true;
     $('#updBar').style.width = '0%';
@@ -2936,6 +2951,9 @@ function renderUpdate(st) {
   btn.textContent = job.state === 'ready' ? '立即升级（已下载）' : '立即升级';
 
   setUpgradeBadge(!!st.has_update);
+  if (prevCurrent && st.current && prevCurrent !== st.current) {
+    toast(`已升级到 v${st.current}`, 'ok', 5200);
+  }
   if (st.has_update && latest && !upd.notified) {
     upd.notified = true;
     toast(`发现新版本 v${latest.version}，可在设置 → 关于与更新中升级`, 'ok', 5200);
@@ -2953,8 +2971,8 @@ async function loadUpdateStatus(opts = {}) {
   }
 }
 
-/* 轮询检查 / 下载进度；用户确认升级后在包就绪时自动进入替换步骤 */
-function pollUpdate() {
+/* 轮询检查 / 下载 / 解压进度；用户确认升级后在包就绪时自动进入替换步骤 */
+function pollUpdate(delay = 1000) {
   clearTimeout(upd.timer);
   upd.timer = setTimeout(async () => {
     const st = await loadUpdateStatus({ silent: true });
@@ -2964,8 +2982,11 @@ function pollUpdate() {
       applyUpgrade();
       return;
     }
-    if (st.checking || job.state === 'downloading' || job.state === 'verifying') pollUpdate();
-  }, 1000);
+    if (st.checking || ['downloading', 'verifying', 'extracting', 'prepared', 'applying']
+      .includes(job.state)) {
+      pollUpdate(job.state === 'extracting' ? 500 : 1000);
+    }
+  }, delay);
 }
 
 async function checkUpdate() {
@@ -2988,13 +3009,9 @@ async function applyUpgrade() {
   upd.pendingApply = false;
   try {
     await api('/api/update/apply', { method: 'POST' });
-    $('#updState').textContent = '正在退出并替换文件…';
-    $('#updProgress').hidden = false;
-    $('#updBar').style.width = '100%';
-    $('#updProgressText').textContent = '程序会自动重启，页面将自动重连';
-    $('#btnCheckUpdate').disabled = true;
-    $('#btnUpgrade').disabled = true;
-    toast('升级包已就绪，程序正在重启', 'ok', 6000);
+    await loadUpdateStatus({ silent: true });
+    pollUpdate();
+    toast('正在准备升级，完成后程序会自动重启', 'ok', 4000);
   } catch (e) {
     toast(e.message, 'err', 6000);
     $('#updHint').textContent = e.message;
@@ -3057,7 +3074,8 @@ $('#btnOpenRelease').addEventListener('click', async () => {
 
 /* 页面加载即取一次缓存状态；启动静默检查还在进行时自动轮询到出结果 */
 loadUpdateStatus({ silent: true }).then((st) => {
-  if (st && (st.checking || ['downloading', 'verifying'].includes((st.job || {}).state))) {
+  if (st && (st.checking || ['downloading', 'verifying', 'extracting', 'prepared', 'applying']
+    .includes((st.job || {}).state))) {
     pollUpdate();
   }
 });
