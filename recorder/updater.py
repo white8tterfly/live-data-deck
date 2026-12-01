@@ -650,9 +650,12 @@ def _launch_apply(cmd: list[str], install_dir: Path) -> subprocess.Popen:
     子进程必须活过父进程退出，否则脚本会在替换前被一起结束。带
     CREATE_BREAKAWAY_FROM_JOB 是为了跳出父进程所在作业对象；如果作业对象
     禁止脱离，CreateProcess 会直接报权限错误，这里转成可读提示而不是静默失效。
+
+    不要加 DETACHED_PROCESS：PowerShell 5 在没有控制台时会直接以退出码 0
+    悄悄结束，脚本一行都不执行，表现为升级反复停在「已解压，可直接重试」。
+    CREATE_NO_WINDOW 已能隐藏窗口，进程照样独立存活。
     """
-    flags = (getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-             | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
              | _BREAKAWAY_FROM_JOB)
     try:
         return subprocess.Popen(cmd, close_fds=True, creationflags=flags,

@@ -418,7 +418,11 @@ def test_apply_script_uses_rename_swap():
 
 
 def test_launch_apply_uses_breakaway_flag(monkeypatch):
-    """替换脚本以脱离作业对象的方式启动。"""
+    """替换脚本以脱离作业对象的方式启动，且不能带 DETACHED_PROCESS。
+
+    DETACHED_PROCESS 会让 PowerShell 5 在无控制台时直接以 0 退出、脚本不执行，
+    导致升级反复失败；这里锁死标志组合防止回归。
+    """
     seen = {}
 
     class _FakeProc:
@@ -430,7 +434,10 @@ def test_launch_apply_uses_breakaway_flag(monkeypatch):
 
     monkeypatch.setattr(updater.subprocess, "Popen", fake_popen)
     updater._launch_apply(["powershell.exe"], Path("C:/tmp"))
-    assert seen["creationflags"] & updater._BREAKAWAY_FROM_JOB
+    flags = seen["creationflags"]
+    assert flags & updater._BREAKAWAY_FROM_JOB
+    assert flags & getattr(updater.subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    assert not flags & 0x00000008
 
 
 def test_launch_apply_reports_oserror(monkeypatch):
