@@ -32,6 +32,7 @@ class RoomRuntime:
     last_error: str = ""
 
     started_at: float = 0          # 任务启动时间
+    live_start_str: str = ""       # 本场开播时间（B站 live_time 字符串）
     connected_at: float = 0        # 本次 WS 连接时间
     last_event_at: float = 0       # 最近一条弹幕/事件时间
 
@@ -121,6 +122,21 @@ class RoomRuntime:
         """任务已运行秒数；未启动返回 0。"""
         return int(time.time() - self.started_at) if self.started_at else 0
 
+    def live_sec(self) -> int:
+        """本场直播已持续秒数（按主播开播时间算）。
+
+        未开播或开播时间缺失返回 0；B站离线时可能给 0000-00-00 占位值，
+        解析失败同样按 0 处理，避免把异常时间显示到卡片上。
+        """
+        if self.live_status != 1 or not self.live_start_str:
+            return 0
+        try:
+            start = time.mktime(time.strptime(self.live_start_str,
+                                             "%Y-%m-%d %H:%M:%S"))
+        except (ValueError, OverflowError):
+            return 0
+        return max(0, int(time.time() - start))
+
     def conn_sec(self) -> int:
         """本次 WS 连接已持续秒数；未连接返回 0。"""
         return int(time.time() - self.connected_at) if self.connected_at else 0
@@ -174,6 +190,7 @@ class RoomRuntime:
             "connected_at": self.connected_at,
             "last_event_at": self.last_event_at,
             "uptime_sec": self.uptime_sec(),
+            "live_sec": self.live_sec(),
             "conn_sec": self.conn_sec(),
             "rate_per_min": self.rate_per_min,
             "popularity_now": self.popularity_now,

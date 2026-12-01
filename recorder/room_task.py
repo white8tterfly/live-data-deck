@@ -117,6 +117,7 @@ async def record_room(rt: RoomRuntime, settings: Settings,
         rt.anchor_name = session.anchor_name
         rt.live_status = session.live_status
         rt.title = session.title
+        rt.live_start_str = session.live_start_str
         bus.emit("room_state", rt.snapshot())
         bus.log("info",
                 f"[{rt.vup}] room={session.real_room_id} "
@@ -173,6 +174,7 @@ async def record_room(rt: RoomRuntime, settings: Settings,
                     if session.live_status == 1:
                         rt.title = session.title
                         rt.anchor_name = session.anchor_name
+                        rt.live_start_str = session.live_start_str
                         bus.log("info",
                                 f"[{rt.vup}] 轮询检测到开播：{session.title[:30]!r}",
                                 rt.room_id)
@@ -242,6 +244,7 @@ async def record_room(rt: RoomRuntime, settings: Settings,
                             session.refresh_info()
                             rt.live_status = session.live_status
                             rt.title = session.title
+                            rt.live_start_str = session.live_start_str
                         except Exception:
                             pass
                         storage.ensure_out_file(session, rt, records_dir)
@@ -590,6 +593,7 @@ def _handle_message(op: int, payload: bytes, session: LiveRoomSession,
                 f"[{rt.vup}] *** 开播事件 *** "
                 f"{datetime.now().strftime('%H:%M:%S')}", rt.room_id)
         f = storage.ensure_out_file(session, rt, records_dir)
+        rt.live_start_str = session.live_start_str
         if f:
             bus.emit("room_state", rt.snapshot())
 

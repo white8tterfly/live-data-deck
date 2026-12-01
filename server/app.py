@@ -81,6 +81,9 @@ def create_app() -> FastAPI:
                 mgr.settings.video_path())
         await mgr.start()
         app.state.mgr = mgr
+        # 上次升级被强杀或走了手动替换时会留下备份 / 暂存目录，启动先清一遍
+        with contextlib.suppress(Exception):
+            updater_mod.sweep_leftovers()
         # 每天最多一次的静默更新检查；失败不影响服务，也不阻塞启动
         updater_mod.start_auto_check()
         try:

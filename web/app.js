@@ -175,7 +175,7 @@ function showView(name) {
   $$('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.view === name));
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
   $('#pageTitle').textContent = TITLES[name];
-  if (name === 'stream') { state.streamUnread = 0; updateBadge(); }
+  if (name === 'stream') { state.streamUnread = 0; updateBadge(); rerenderStream(); }
   if (name === 'rooms') renderRoomTable();
   if (name === 'dashboard') renderRoomGrid();
   if (name === 'files') {
@@ -262,9 +262,18 @@ function onEvent(type, data) {
   if (type === 'danmaku' || type === 'moderation') {
     state.stream.push(data);
     if (state.stream.length > 500) state.stream.splice(0, state.stream.length - 500);
-    state.streamPending.push(data);
+    /* 待渲染队列只在实时弹幕页可见且未暂停时积累：否则挂机几小时后
+       队列会随录制时长无限增长（每条弹幕一个对象），标签页内存暴涨直至卡死；
+       回到弹幕页时整表由 state.stream 重建，不依赖队列 */
+    const streamActive = $('#view-stream').classList.contains('active');
+    if (streamActive && !$('#streamPause').checked) {
+      state.streamPending.push(data);
+      if (state.streamPending.length > 500) {
+        state.streamPending.splice(0, state.streamPending.length - 500);
+      }
+    }
     scheduleStreamFlush();
-    if ($('#view-stream').classList.contains('active') === false) {
+    if (!streamActive) {
       state.streamUnread++; updateBadge();
     }
     return;
@@ -450,8 +459,7 @@ function roomCard(r) {
 
   const grid = [];
   if (r.running) {
-    grid.push(item('运行', fmt.dur(r.uptime_sec), false, 'uptime'));
-    if (r.host_count) grid.push(item('节点', `${r.host_index}/${r.host_count}`, false, 'host'));
+    grid.push(item('直播时长', fmt.dur(r.live_sec), false, 'livedur'));
     if (r.retries) grid.push(item('重连', r.retries, false, 'retries'));
     grid.push(item('弹幕速率', `${r.rate_per_min} 条/分`, false, 'rate'));
     if (r.popularity_now) {
@@ -608,13 +616,13 @@ function syncRoomPulses() {
 }
 
 /* 房间卡结构签名：只含影响卡片 DOM 结构的字段。
-   随时间变化的数值（运行时长/节点序号/重连次数/速率/人气/计数/视频大小与时长）不进签名，
+   随时间变化的数值（直播时长/重连次数/速率/人气/计数/视频大小与时长）不进签名，
    改由 patchRoomCard 就地更新——否则快照每 5s 都会重建卡片，导致呼吸动画中断、脉冲条闪烁 */
 function roomStructSig(r) {
   return [
     r.phase, r.running, r.connected, r.live_status,
     r.anchor_name || r.vup, r.room_id, r.title,
-    r.current_file, r.host_count ? 1 : 0, r.retries ? 1 : 0,
+    r.current_file, r.retries ? 1 : 0,
     r.popularity_now ? 1 : 0, r.last_error,
     r.video_active, r.video_qn, r.record_video, r.notify,
     (state.settings && state.settings.video_enabled) ? 1 : 0,
@@ -634,8 +642,7 @@ function patchRoomCard(card, r) {
     if (el && el.textContent !== text) el.textContent = text;
   };
   if (r.running) {
-    setV('uptime', fmt.dur(r.uptime_sec));
-    if (r.host_count) setV('host', `${r.host_index}/${r.host_count}`);
+    setV('livedur', fmt.dur(r.live_sec));
     if (r.retries) setV('retries', String(r.retries));
     setV('rate', `${r.rate_per_min} 条/分`);
     if (r.popularity_now) {
@@ -1742,9 +1749,9 @@ function scheduleStreamFlush() {
   });
 }
 
-/* 把待渲染弹幕增量追加进列表（暂停时整表等到恢复播放再重建） */
+/* 把待渲染弹幕增量追加进列表（暂停时丢弃队列，恢复后由 state.stream 整表重建） */
 function flushStream() {
-  if ($('#streamPause').checked) return;  // 暂停时等恢复后整表重建
+  if ($('#streamPause').checked) { state.streamPending.length = 0; return; }
   const list = $('#streamList');
   const hint = list.querySelector('.stream-hint');
   if (hint) hint.remove();
@@ -1756,9 +1763,11 @@ function flushStream() {
   list.scrollTop = list.scrollHeight;
 }
 
-/* 整表重建弹幕列表（筛选或取消暂停后调用） */
+/* 整表重建弹幕列表（切换页面 / 筛选 / 取消暂停后调用） */
 function rerenderStream() {
   const list = $('#streamList');
+  /* 整表已包含最近 500 条，清空增量队列避免随后追加出重复行 */
+  state.streamPending.length = 0;
   const rows = state.stream.map(streamRow).filter(Boolean).slice(-500).join('');
   list.innerHTML = rows || '<div class="stream-hint">等待弹幕到达… 弹幕将实时显示在这里（仅保留最近 500 条）</div>';
   if (!$('#streamPause').checked) list.scrollTop = list.scrollHeight;

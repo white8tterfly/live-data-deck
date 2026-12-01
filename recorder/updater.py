@@ -453,6 +453,41 @@ def _clean_dir(path: Path) -> None:
         pass
 
 
+# 暂存目录保留时长：覆盖「拉起替换脚本失败、稍后重试」的复用窗口，过期才清
+_STAGING_KEEP_SEC = 3 * 24 * 3600
+
+
+def sweep_leftovers(install_dir: Path | None = None) -> list[str]:
+    """启动时清理上一次升级留下的目录，返回被清理的目录名。
+
+    - `_update_backup_*`：替换脚本在拉起新版后本就会删，只有进程被强杀或走了
+      外部手动升级才会残留。备份只在同一次替换内用于回滚，能跑到这里说明新版
+      已经起来，直接删。
+    - `_update_staging`：解压好的升级包，保留 _STAGING_KEEP_SEC 供重试复用，
+      超过时限视为放弃的升级包再清理，避免安装目录越用越乱。
+    """
+    base = install_dir or _install_dir()
+    if not base.is_dir():
+        return []
+    removed: list[str] = []
+    for path in base.glob("_update_backup_*"):
+        if path.is_dir():
+            _clean_dir(path)
+            if not path.exists():
+                removed.append(path.name)
+    staging = base / _STAGING_NAME
+    if staging.is_dir():
+        try:
+            age = time.time() - staging.stat().st_mtime
+        except OSError:
+            age = 0
+        if age > _STAGING_KEEP_SEC:
+            _clean_dir(staging)
+            if not staging.exists():
+                removed.append(staging.name)
+    return removed
+
+
 def _staging_dir(install_dir: Path) -> Path:
     """升级包解压暂存目录，固定放在安装目录内以保证与 `_internal` 同盘。"""
     return install_dir / _STAGING_NAME

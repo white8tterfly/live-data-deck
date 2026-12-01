@@ -135,8 +135,9 @@ def _decode_item(buf: bytes) -> dict:
 def _iter_fields(buf: bytes):
     """按 protobuf wire 格式逐字段产出 (字段号, 类型, 值)。
 
-    只实现 varint(0) 与 length-delimited(2)；其余类型视为不认识的报文，
-    直接抛 ValueError 由上层兜底，避免把二进制误当长度读出越界数据。
+    只返回 varint(0) 与 length-delimited(2)；fixed32(5) / fixed64(1) 直接跳过
+    ——礼物明细里会夹带这类定长字段（如 f16），早期把它当坏包整条丢弃，
+    导致礼物全部解不出来。其它类型视为不认识的报文，抛 ValueError 由上层兜底。
     """
     i, n = 0, len(buf)
     while i < n:
@@ -150,6 +151,16 @@ def _iter_fields(buf: bytes):
                 raise ValueError("length overflow")
             val = buf[i:i + ln]
             i += ln
+        elif wt == 5:
+            if i + 4 > n:
+                raise ValueError("fixed32 overflow")
+            i += 4
+            continue
+        elif wt == 1:
+            if i + 8 > n:
+                raise ValueError("fixed64 overflow")
+            i += 8
+            continue
         else:
             raise ValueError(f"unsupported wire type {wt}")
         yield field, wt, val

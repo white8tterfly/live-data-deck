@@ -28,6 +28,7 @@
 - [数据格式](#数据格式)
 - [常见问题](#常见问题)
 - [技术栈与项目结构](#技术栈与项目结构)
+- [更新日志](#更新日志)
 - [参与贡献](#参与贡献)
 - [许可证](#许可证)
 
@@ -230,7 +231,7 @@ python -m recorder.cli --help
 | AI 解读报错 / 连不上 | 先用设置页「测试连接」检查 Base URL、Key 与模型名；本地 Ollama 需先 `ollama pull` 并保持服务运行 |
 | 想再看一遍新手引导 | 设置页「基础与策略」顶部的「重新查看新手引导」 |
 | 想开机自启 / 后台常驻 | Windows「任务计划程序」在登录时执行 `LiveDataDeck.exe --no-browser` |
-| 升级新版 | 下载新 zip 解压到新目录，把旧目录的 `config/` 与 `data/` 拷过去 |
+| 检查更新 / 升级 | 点击侧栏底部「非官方 · vX.Y.Z」进入「关于与更新」；绿色版可一键下载、替换并重启，`config/` 与 `data/` 原地保留。源码运行只支持检查更新，手动升级时把旧目录的 `config/` 与 `data/` 拷到新目录即可 |
 
 ## 技术栈与项目结构
 
@@ -247,6 +248,11 @@ Python 3.10+ · asyncio · httpx · websockets · FastAPI · uvicorn · Pillow�
 | `run.py` | Web 界面启动入口 |
 | `LiveDataDeck.spec` | PyInstaller 打包定义 |
 | `tests/` | 自动化测试（`requirements-dev.txt` 为开发依赖） |
+
+## 更新日志
+
+各版本的新增、修复与已知问题见 [CHANGELOG.md](CHANGELOG.md)；可下载的安装包与发布说明见
+[Releases](../../releases)。
 
 ## 参与贡献
 

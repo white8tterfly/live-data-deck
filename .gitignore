@@ -4,6 +4,7 @@ config/settings.json
 config/targets.json
 config/report_theme.json
 config/danmaku_style.json
+config/update_state.json
 
 # ===== 录制数据（弹幕/弱标签含用户言论，本地留存） =====
 data/

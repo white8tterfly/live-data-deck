@@ -361,16 +361,20 @@ body {
   display: grid; place-items: center;
 }
 
+/* 侧栏底部：连接状态一行，版本与退出按钮折到第二行——
+   216px 侧栏减去左右内边距只剩 188px，四项挤一行会把「实时已连接」拆成竖排单字 */
 .sidebar-foot {
-  display: flex; align-items: center; gap: 7px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 7px;
   padding: 10px 12px 0; border-top: 1px solid var(--border-soft);
   font-size: 12px; color: var(--text-3);
 }
+/* 状态文案与版本号、按钮一律不折行，空间不够时整项换行而不是拆字 */
+#wsText, .version, .foot-quit { white-space: nowrap; }
 .ws-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
 .ws-dot.on { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
 .ws-dot.off { background: var(--danger); }
 .version {
-  margin-left: auto; cursor: pointer; display: inline-flex; align-items: center;
+  cursor: pointer; display: inline-flex; align-items: center;
   gap: 5px; border-radius: 6px; outline-offset: 2px;
 }
 .version:hover { color: var(--text-2); }
@@ -446,7 +450,7 @@ body {
 
 /* 侧栏底部的退出入口：平时低调，悬停才转警示色（控制台隐藏后这是唯一的停机入口） */
 .foot-quit {
-  margin-left: 6px; padding: 2px 8px; border-radius: 6px;
+  margin-left: auto; padding: 2px 8px; border-radius: 6px;
   font-family: inherit; font-size: 12px; line-height: 1.4;
   color: var(--text-3); background: transparent;
   border: 1px solid var(--border-soft); cursor: pointer;

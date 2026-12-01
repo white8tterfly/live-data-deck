@@ -35,6 +35,10 @@ def _num(field: int, value: int) -> bytes:
     return _tag(field, 0) + _varint(value)
 
 
+def _fixed32(field: int, value: int = 0) -> bytes:
+    return _tag(field, 5) + value.to_bytes(4, "little")
+
+
 def _str(field: int, text: str) -> bytes:
     raw = text.encode("utf-8")
     return _tag(field, 2) + _varint(len(raw)) + raw
@@ -68,6 +72,19 @@ def test_decode_v2_protobuf_multi_items():
     assert first["price"] == 9000 and first["discount_price"] == 9000
     assert first["timestamp"] == 1795273931
     assert second["gift_name"] == "爱心抱枕" and second["total_coin"] == 60000
+
+
+def test_decode_v2_skips_fixed_width_fields():
+    """明细里夹带 fixed32 / fixed64 字段时仍能解出（线上真实报文含 f16 wt=5）。"""
+    body = (_num(1, 33988) + _str(2, "人气票") + _num(3, 1) + _num(5, 100)
+            + _num(6, 100) + _num(7, 100) + _str(8, "gold")
+            + _num(10, 1796132859) + _fixed32(16, 0)
+            + _tag(17, 1) + b"\x00" * 8)
+    pb = _envelope(123, "u", _tag(10, 2) + _varint(len(body)) + body)
+    gifts = gift_pb.decode_gift_data({"pb": pb})
+    assert len(gifts) == 1
+    assert gifts[0]["gift_name"] == "人气票"
+    assert gifts[0]["coin_type"] == "gold" and gifts[0]["total_coin"] == 100
 
 
 def test_decode_v2_nested_pb_path():
