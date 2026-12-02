@@ -279,6 +279,14 @@ async def record_room(rt: RoomRuntime, settings: Settings,
                                 raise
                             except Exception:
                                 pass
+                            try:
+                                aud = await asyncio.to_thread(
+                                    session.get_audience)
+                                _record_audience(aud, rt, bus, records_dir)
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception:
+                                pass
                             for _ in range(P.HEARTBEAT_INTERVAL):
                                 if state.get("close_requested"):
                                     return
@@ -432,6 +440,36 @@ def _record_popularity(info: dict, session: LiveRoomSession, rt: RoomRuntime,
     bus.emit("popularity", {
         "room_id": rt.room_id, "vup": rt.vup,
         "popularity": rt.popularity_now, "peak": rt.popularity_peak})
+
+
+def _record_audience(value: int, rt: RoomRuntime, bus: EventBus,
+                     records_dir) -> None:
+    """房间观众采样的统一处理：更新运行态、落盘、推送仪表盘。
+
+    无效值由 update_audience 丢弃；WS 推送与 HTTP 轮询可能短时间各来一次，
+    只有运行态真的追加了新采样点（间隔 ≥20 秒）才写盘，避免曲线与文件重复。
+    """
+    if value <= 0:
+        return
+    prev_ts = int(rt._audience_samples[-1][0]) if rt._audience_samples else 0
+    prev_peak = rt.audience_peak
+    rt.update_audience(value)
+    now = int(time.time())
+    cur_ts = int(rt._audience_samples[-1][0]) if rt._audience_samples else 0
+    # 新采样点要落盘；峰值在两次采样之间刷新时也必须补一条，
+    # 否则战报峰值会小于界面峰值（运行态峰值涨了但文件没记住）。
+    if (cur_ts != prev_ts or rt.audience_peak > prev_peak) and rt.current_file:
+        rec = {"_type": "audience", "ts": now,
+               "audience": rt.audience_now}
+        try:
+            with (records_dir / rt.vup / rt.current_file).open(
+                    "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+    bus.emit("audience", {
+        "room_id": rt.room_id, "vup": rt.vup,
+        "audience": rt.audience_now, "peak": rt.audience_peak})
 
 
 def _handle_message(op: int, payload: bytes, session: LiveRoomSession,
@@ -605,6 +643,14 @@ def _handle_message(op: int, payload: bytes, session: LiveRoomSession,
                 f"[{rt.vup}] --- 下播事件，主动断线 --- "
                 f"{datetime.now().strftime('%H:%M:%S')}", rt.room_id)
         _notify_live_end(rt, on_live_end, bus)
+
+    elif cmd == "ONLINE_RANK_COUNT":
+        # 高能榜人数推送：和网页端「房间观众」同源，作为 25 秒 HTTP 采样的加速路径
+        try:
+            count = int((msg.get("data") or {}).get("count") or 0)
+        except (TypeError, ValueError):
+            count = 0
+        _record_audience(count, rt, bus, records_dir)
 
     elif cmd in ("ROOM_BLOCK_MSG", "ROOM_SILENT_USER_TO"):
         if opts["record_moderation"]:

@@ -39,6 +39,7 @@ class LiveRoomSession:
             "https://api.live.bilibili.com/room/v1/Room/get_info",
             params={"room_id": room_id}).json().get("data", {})
         self.real_room_id = info.get("room_id", room_id)
+        self.anchor_uid = int(info.get("uid") or 0)  # 主播 mid，高能榜接口的 ruid
         self.live_status = info.get("live_status", 0)
         self.title = info.get("title", "")
         self.anchor_name = info.get("uname", "")
@@ -141,6 +142,37 @@ class LiveRoomSession:
             # 重建凭证后再兜底一次
             self.refresh_credentials()
             return _do()
+
+    def get_audience(self) -> int:
+        """拉取当前房间观众（高能榜在线人数）。
+
+        数据来自 getOnlineGoldRank 的 data.onlineNum，统计本场有互动贡献的
+        在线用户，不是全量在线人数。接口失败、未开播或拿不到主播 mid 时返回 0，
+        由调用方按无效值丢弃，不阻断录制。
+        """
+        if not self.anchor_uid:
+            return 0
+
+        def _do() -> int:
+            params = {"ruid": self.anchor_uid, "roomId": self.real_room_id,
+                      "page": 1, "pageSize": 1}
+            body = self.client.get(
+                "https://api.live.bilibili.com/xlive/general-interface/v1/rank/getOnlineGoldRank",
+                params=params).json()
+            if body.get("code") == -352:
+                self.refresh_credentials()
+                body = self.client.get(
+                    "https://api.live.bilibili.com/xlive/general-interface/v1/rank/getOnlineGoldRank",
+                    params=params).json()
+            if body.get("code") != 0:
+                raise RuntimeError(
+                    f"getOnlineGoldRank code={body.get('code')}")
+            return int((body.get("data") or {}).get("onlineNum") or 0)
+
+        try:
+            return _do()
+        except Exception:
+            return 0
 
     def get_play_info(self, qn: int = 10000) -> dict:
         """getRoomPlayInfo v2 → 选流后的全部 CDN 拉流地址。

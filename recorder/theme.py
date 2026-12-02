@@ -53,15 +53,15 @@ LIGHT_COLORS: dict[str, str] = {
     "area_pop": "#F6D3DF",
 }
 
-# 五个主区块（可排序、可整体隐藏）
-SECTION_KEYS = ("summary", "cards", "pop", "dm", "ranklists")
+# 六个主区块（可排序、可整体隐藏）
+SECTION_KEYS = ("summary", "cards", "aud", "revenue", "dm", "ranklists")
 
 # 底部榜单列（独立显隐；全关时 ranklists 区块自动不渲染）
 RANK_KEYS = ("top_texts", "top_sc", "top_medals")
 
-# 指标宫格的 10 张卡片（独立显隐；标签/取值仍由 report.py 定义）
+# 指标宫格的 11 张卡片（独立显隐；标签/取值仍由 report.py 定义）
 CARD_KEYS = (
-    "danmaku", "users", "pop_peak", "pop_avg", "revenue",
+    "aud_peak", "danmaku", "users", "pop_peak", "pop_avg", "revenue",
     "sc", "gift", "dm_peak", "rate", "watched",
 )
 
@@ -69,7 +69,8 @@ CARD_KEYS = (
 SECTION_META = (
     ("summary", "头部信息（封面 / 标题 / 主播 / 时长）"),
     ("cards", "指标宫格"),
-    ("pop", "观看人气曲线"),
+    ("aud", "房间观众曲线"),
+    ("revenue", "营收曲线"),
     ("dm", "弹幕时间分布"),
     ("ranklists", "榜单三栏"),
 )
@@ -79,6 +80,7 @@ RANK_META = (
     ("top_medals", "粉丝牌 Top5"),
 )
 CARD_META = (
+    ("aud_peak", "峰值房间观众"),
     ("danmaku", "弹幕总数"),
     ("users", "独立观众"),
     ("pop_peak", "峰值人气"),
@@ -164,7 +166,8 @@ class ReportTheme:
         default_factory=lambda: list(SECTION_KEYS))
     show_summary: bool = True
     show_cards: bool = True
-    show_pop: bool = True
+    show_aud: bool = True
+    show_revenue: bool = True
     show_dm: bool = True
     show_ranklists: bool = True
     show_cover: bool = True
@@ -173,7 +176,8 @@ class ReportTheme:
     show_top_sc: bool = True
     show_top_medals: bool = True
 
-    # 10 张指标卡显隐
+    # 11 张指标卡显隐
+    card_aud_peak: bool = True
     card_danmaku: bool = True
     card_users: bool = True
     card_pop_peak: bool = True
@@ -234,6 +238,10 @@ def coerce_theme(patch: dict, base: ReportTheme | None = None) -> ReportTheme:
         raise ValueError("主题配置必须是 JSON 对象")
     base = base or ReportTheme()
     kw = asdict(base)
+    patch = dict(patch)
+    # 旧版「观看人气曲线」区块已由「营收曲线」取代，沿用原显隐开关
+    if "show_pop" in patch and "show_revenue" not in patch:
+        patch["show_revenue"] = patch["show_pop"]
 
     for k in COLOR_KEYS:
         if k in patch and patch[k] is not None:
@@ -296,11 +304,18 @@ def coerce_theme(patch: dict, base: ReportTheme | None = None) -> ReportTheme:
             raise ValueError("区块顺序必须是数组")
         ordered, seen = [], set()
         for sid in raw:
+            if sid == "pop":  # 旧 key：人气曲线已改为营收曲线
+                sid = "revenue"
             if sid in SECTION_KEYS and sid not in seen:
                 ordered.append(sid)
                 seen.add(sid)
         # 缺失的按默认顺序补齐，未知/重复项忽略
-        ordered += [k for k in SECTION_KEYS if k not in seen]
+        missing = [k for k in SECTION_KEYS if k not in seen]
+        # 旧配置没有 aud：插到营收曲线前，避免新曲线被补到榜单之后
+        if "aud" in missing and "revenue" in ordered:
+            ordered.insert(ordered.index("revenue"), "aud")
+            missing.remove("aud")
+        ordered += missing
         kw["sections"] = ordered
 
     return ReportTheme(**kw)

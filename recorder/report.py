@@ -96,7 +96,9 @@ def summarize_file(path: Path) -> dict:
     medals: Counter = Counter()
     sc_users: dict[str, dict] = {}
     minutes: Counter = Counter()
+    rev_minutes: dict[int, float] = {}
     pop_series: list[list[int]] = []
+    aud_series: list[list[int]] = []
     watched_recorded = ""  # 录制时随人气采样落盘的「累计看过」最后值
 
     for rec in _iter_records(path):
@@ -131,10 +133,19 @@ def summarize_file(path: Path) -> dict:
                                               "count": 0, "amount": 0.0})
                 u["count"] += 1
                 u["amount"] += float(rec.get("price_rmb", 0) or 0)
+            price = float(rec.get("price_rmb", 0) or 0)
+            if ts and price:
+                m = ts - ts % 60
+                rev_minutes[m] = rev_minutes.get(m, 0.0) + price
         elif typ == "gift":
             gift_n += 1
             if str(rec.get("coin_type", "")).lower() == "gold":
-                gift_amount += float(rec.get("total_coin", 0) or 0) / 1000
+                amount = float(rec.get("total_coin", 0) or 0) / 1000
+                gift_amount += amount
+                ts = int(rec.get("ts", 0) or 0)
+                if ts and amount:
+                    m = ts - ts % 60
+                    rev_minutes[m] = rev_minutes.get(m, 0.0) + amount
         elif typ == "popularity":
             ts = int(rec.get("ts", 0) or 0)
             val = int(rec.get("popularity", 0) or 0)
@@ -145,8 +156,16 @@ def summarize_file(path: Path) -> dict:
             if w:
                 watched_recorded = w
 
+        elif typ == "audience":
+            ts = int(rec.get("ts", 0) or 0)
+            val = int(rec.get("audience", 0) or 0)
+            if ts and val > 0:
+                aud_series.append([ts, val])
+
     pop_series.sort(key=lambda p: p[0])
+    aud_series.sort(key=lambda p: p[0])
     pop_vals = [v for _, v in pop_series]
+    aud_vals = [v for _, v in aud_series]
     peak_minute = max(minutes.items(), key=lambda kv: kv[1]) if minutes else (0, 0)
     span = (t1 - t0) if t0 and t1 else 0
     date_str = ""
@@ -165,6 +184,17 @@ def summarize_file(path: Path) -> dict:
             idx = min(n - 1, (m - t0) // 60)
             raw[idx] += c
         dm_bars = raw
+
+    # 营收曲线：按分钟铺满场次时间轴，没有营收的分钟补 0，折线才不会跨空档直连
+    rev_series = []
+    rev_keys = sorted(rev_minutes)
+    if rev_keys:
+        lo = min([x for x in (t0, rev_keys[0]) if x])
+        hi = max([x for x in (t1, rev_keys[-1]) if x])
+        base = lo - lo % 60
+        for ts in range(base, hi + 1, 60):
+            rev_series.append([ts, round(rev_minutes.get(ts, 0.0), 2)])
+    rev_peak = max(rev_minutes.values()) if rev_minutes else 0.0
 
     return {
         "vup": header.get("vup") or path.parent.name,
@@ -186,6 +216,12 @@ def summarize_file(path: Path) -> dict:
         "pop_peak": max(pop_vals) if pop_vals else 0,
         "pop_avg": round(sum(pop_vals) / len(pop_vals)) if pop_vals else 0,
         "has_pop": bool(pop_series),
+        "aud_series": aud_series,
+        "aud_peak": max(aud_vals) if aud_vals else 0,
+        "has_aud": bool(aud_series),
+        "rev_series": rev_series,
+        "rev_peak": round(rev_peak, 2),
+        "has_rev": bool(rev_minutes),
         "watched_show": "",
         "watched_recorded": watched_recorded,
         "dm_peak": {"ts": peak_minute[0], "count": peak_minute[1]},
@@ -355,6 +391,8 @@ def _card_defs(s: dict):
     """汇总结构 → 卡片列表；顺序即展示顺序。"""
     rate = round(s["danmaku"] / s["span_sec"] * 60, 1) if s["span_sec"] else 0
     return [
+        ("aud_peak", "峰值房间观众",
+         _fmt_n(s["aud_peak"]) if s["has_aud"] else "—", "blue"),
         ("danmaku", "弹幕总数", _fmt_n(s["danmaku"]), "text"),
         ("users", "独立观众", _fmt_n(s["users"]), "text"),
         ("pop_peak", "峰值人气",
@@ -454,16 +492,16 @@ def _sec_cards(img, d, s, th, pal, fonts, x, y, w):
     return y + rows * ch + (rows - 1) * gap + 24
 
 
-def _sec_pop(img, d, s, th, pal, fonts, x, y, w):
-    """人气曲线区；无采样数据时画空态提示。"""
-    pop_h = 400 if th.orientation == "landscape" else 300
-    _panel(d, img, x, y, w, pop_h, pal)
+def _sec_revenue(img, d, s, th, pal, fonts, x, y, w):
+    """营收曲线区：按分钟汇总 SC 与金礼物金额；无营收时画空态。"""
+    rev_h = 400 if th.orientation == "landscape" else 300
+    _panel(d, img, x, y, w, rev_h, pal)
     f_h2 = fonts.get(20, bold=True)
-    title = "观看人气曲线"
+    title = "营收曲线"
     d.text((x + 20, y + 16), title, font=f_h2, fill=pal.text)
     # 说明文字跟在标题右侧，可用宽度按面板剩余空间算。自定义字体或大字号下
     # 先逐号缩小，缩到最小还放不下就截断加省略号，不能压到面板右边框。
-    sub = "25 秒粒度 · B站平台人气值（非真实独立人数）"
+    sub = "每分钟 · SC + 金礼物（金瓜子÷1000）"
     sub_x = x + 20 + _text_w(d, title, f_h2) + 12
     sub_max = max(24, x + w - 20 - sub_x)
     f_sub, _ = _fit_font(d, sub, fonts, 13, sub_max, min_size=9)
@@ -472,13 +510,39 @@ def _sec_pop(img, d, s, th, pal, fonts, x, y, w):
             sub = sub[:-1]
         sub += "…"
     d.text((sub_x, y + 22), sub, font=f_sub, fill=pal.text3)
-    if s["has_pop"]:
-        _draw_pop_curve(d, s, x + 24, y + 64, w - 48, pop_h - 96, pal, fonts)
+    if s["has_rev"]:
+        _draw_rev_curve(d, s, x + 24, y + 64, w - 48, rev_h - 96, pal, fonts,
+                        _curve_domain(s))
     else:
-        _draw_empty(d, x + 24, y + 80, w - 48, pop_h - 120,
-                    "该文件录制于人气采集上线前，暂无曲线数据（新版录制自动采集）",
+        _draw_empty(d, x + 24, y + 80, w - 48, rev_h - 120,
+                    "本场无 SC / 金礼物营收，暂无曲线数据", pal, fonts)
+    return y + rev_h + 16
+
+
+def _sec_aud(img, d, s, th, pal, fonts, x, y, w):
+    """房间观众曲线区；无采样数据时画空态提示。"""
+    aud_h = 360 if th.orientation == "landscape" else 280
+    _panel(d, img, x, y, w, aud_h, pal)
+    f_h2 = fonts.get(20, bold=True)
+    title = "房间观众曲线"
+    d.text((x + 20, y + 16), title, font=f_h2, fill=pal.text)
+    sub = "25 秒粒度 · B站高能榜在线人数（有互动的观众，非全量在线）"
+    sub_x = x + 20 + _text_w(d, title, f_h2) + 12
+    sub_max = max(24, x + w - 20 - sub_x)
+    f_sub, _ = _fit_font(d, sub, fonts, 13, sub_max, min_size=9)
+    if _text_w(d, sub, f_sub) > sub_max:
+        while len(sub) > 1 and _text_w(d, sub + "…", f_sub) > sub_max:
+            sub = sub[:-1]
+        sub += "…"
+    d.text((sub_x, y + 22), sub, font=f_sub, fill=pal.text3)
+    if s["has_aud"]:
+        _draw_aud_curve(d, s, x + 24, y + 64, w - 48, aud_h - 96, pal, fonts,
+                        _curve_domain(s))
+    else:
+        _draw_empty(d, x + 24, y + 80, w - 48, aud_h - 120,
+                    "该场次无房间观众采样数据（新版录制自动采集）",
                     pal, fonts)
-    return y + pop_h + 16
+    return y + aud_h + 16
 
 
 def _sec_dm(img, d, s, th, pal, fonts, x, y, w):
@@ -535,7 +599,8 @@ def _sec_ranklists(img, d, s, th, pal, fonts, x, y, w):
 _SECTION_RENDERERS = {
     "summary": _sec_summary,
     "cards": _sec_cards,
-    "pop": _sec_pop,
+    "aud": _sec_aud,
+    "revenue": _sec_revenue,
     "dm": _sec_dm,
     "ranklists": _sec_ranklists,
 }
@@ -623,6 +688,15 @@ def _fmt_axis(v):
     return f"{v / 10000:.1f}万" if v >= 10000 else str(v)
 
 
+def _fmt_yuan(v):
+    """营收刻度：小额保留一位小数，避免不足 1 元被取整成 0。"""
+    if v >= 10000:
+        return f"¥{v / 10000:.1f}万"
+    if v >= 10:
+        return f"¥{v:.0f}"
+    return f"¥{v:.1f}"
+
+
 def _nice_bounds(vlo, vhi, ticks: int = 4):
     """把数据区间扩成整齐的坐标量程，返回 (lo, hi, step)。"""
     if vhi <= vlo:
@@ -660,17 +734,52 @@ def _downsample(points, max_n=480):
     return out
 
 
-def _draw_pop_curve(d, s, x, y, w, h, pal: Palette, fonts: FontResolver):
-    """画人气面积折线：Y 轴量程自适应，波动窄时截断纵轴并标注。"""
-    pts = _downsample(s["pop_series"])
-    t0, t1 = pts[0][0], pts[-1][0]
+def _curve_domain(s: dict):
+    """两条曲线共用的时间轴：场次起止与两组采样的并集。
+
+    各画各的 t0/t1 时，采样起点差几秒都会把曲线横向拉伸到不同位置，
+    峰值看起来对不上；统一时间域后，两条曲线按真实时刻对齐。
+    """
+    ts = []
+    for k in ("start_ts", "end_ts"):
+        v = s.get(k)
+        if v:
+            ts.append(v)
+    for key in ("aud_series", "rev_series"):
+        ser = s.get(key) or []
+        if ser:
+            ts.append(ser[0][0])
+            ts.append(ser[-1][0])
+    return (min(ts), max(ts)) if ts else None
+
+
+def _draw_rev_curve(d, s, x, y, w, h, pal: Palette, fonts: FontResolver,
+                    domain=None):
+    """画营收面积折线，刻度与峰值标签按元展示。"""
+    _draw_area_curve(d, s["rev_series"], x, y, w, h, pal, fonts,
+                     pal.gold, pal.panel2, domain, _fmt_yuan, _fmt_yuan)
+
+
+def _draw_aud_curve(d, s, x, y, w, h, pal: Palette, fonts: FontResolver,
+                    domain=None):
+    """画房间观众面积折线，线条用主题蓝，填充走次级面板色。"""
+    _draw_area_curve(d, s["aud_series"], x, y, w, h, pal, fonts,
+                     pal.blue, pal.panel2, domain)
+
+
+def _draw_area_curve(d, series, x, y, w, h, pal: Palette,
+                     fonts: FontResolver, line_color, fill_color, domain=None,
+                     fmt_axis=_fmt_axis, fmt_peak=_fmt_n):
+    """通用面积折线：Y 轴量程自适应，波动窄时截断纵轴并标注。"""
+    pts = _downsample(series)
+    t0, t1 = domain if domain else (pts[0][0], pts[-1][0])
     span = max(1, t1 - t0)
 
     # Y 轴量程基于原始采样（下采样只保留段内峰值，会抬高最小值）。
-    # 人气全程窄幅波动时，从 0 起轴会把曲线压成贴顶直线，此时截断纵轴
+    # 全程窄幅波动时，从 0 起轴会把曲线压成贴顶直线，此时截断纵轴
     # 聚焦波动区间，并标注“非从 0 起”避免误读；宽幅（含开播爬坡/掉到 0）
     # 仍保持从 0 起。
-    vals = [v for _, v in s["pop_series"]]
+    vals = [v for _, v in series]
     vlo, vhi = min(vals), max(vals)
     if vlo > 0 and (vhi - vlo) / vhi < 0.2:
         pad = max((vhi - vlo) * 0.25, vhi * 0.02)
@@ -684,7 +793,7 @@ def _draw_pop_curve(d, s, x, y, w, h, pal: Palette, fonts: FontResolver):
     # 再把绘图区整体右移，否则「10.8万」这类长刻度会压出面板左边框。
     f = fonts.get(12)
     ticks = int(round((ymax - ymin) / step))
-    labels = [_fmt_axis(ymin + step * i) for i in range(ticks + 1)]
+    labels = [fmt_axis(ymin + step * i) for i in range(ticks + 1)]
     axis_w = max(d.textlength(t, font=f) for t in labels) + 10
     x += axis_w
     w = max(1, w - axis_w)
@@ -710,18 +819,18 @@ def _draw_pop_curve(d, s, x, y, w, h, pal: Palette, fonts: FontResolver):
         return y + h - (v - ymin) / (ymax - ymin) * h
 
     coords = [(px(ts), py(v)) for ts, v in pts]
-    # 折线下方填充（面积色由主题提供）
-    area = [(x, y + h)] + coords + [(x + w, y + h)]
-    d.polygon(area, fill=pal.area_pop)
+    # 折线下方填充（按实际采样起止收边，避免共用时间轴时把空白段涂满）
+    area = [(coords[0][0], y + h)] + coords + [(coords[-1][0], y + h)]
+    d.polygon(area, fill=fill_color)
     # 折线
-    d.line(coords, fill=pal.primary, width=3, joint="curve")
+    d.line(coords, fill=line_color, width=3, joint="curve")
     # 峰值点
     peak_ts, peak_v = max(pts, key=lambda p: p[1])
     pkx, pky = px(peak_ts), py(peak_v)
     d.ellipse([pkx - 6, pky - 6, pkx + 6, pky + 6], fill=pal.red,
               outline=pal.text, width=2)
     pf = fonts.get(14, bold=True)
-    peak_label = f"峰值 {_fmt_n(peak_v)}"
+    peak_label = f"峰值 {fmt_peak(peak_v)}"
     tw = d.textlength(peak_label, font=pf)
     lx = max(x, min(pkx - tw - 14, x + w - tw - 4))
     ly = max(y + 2, pky - 30)
@@ -757,10 +866,8 @@ def _draw_bars(d, bars, x, y, w, h, pal: Palette, fonts: FontResolver,
     peak_txt = f"峰值约 {per_min:.0f} 条/分"
     fpk = fonts.get(13, bold=True)
     tw = d.textlength(peak_txt, font=fpk)
-    cx = x + pk * slot + slot / 2
-    lx = cx + 10 if cx < x + w / 2 else cx - tw - 10
-    lx = max(x, min(lx, x + w - tw))
-    d.text((lx, y - 4), peak_txt, font=fpk, fill=pal.red)
+    # 标注放到绘图区上方并右对齐：柱顶最高可顶到 y，放在 y-4 会压住柱体
+    d.text((x + w - tw, y - 24), peak_txt, font=fpk, fill=pal.red)
     # X 轴时间
     if t0:
         for i in range(5):
@@ -786,6 +893,18 @@ def demo_summary() -> dict:
         for i in range(39)
     ]
     dm_bars[22] = 386  # 制造一个弹幕峰值
+    aud_series = [
+        [ts, max(0, int(v * 0.055 + 150 * math.sin(i / 3.1)))]
+        for i, (ts, v) in enumerate(pop_series)
+    ]
+    # 营收曲线跟随人气起伏，并按卡片总额 770.5 元归一化，预览口径一致
+    rev_profile = [
+        max(0.0, 1 + 0.45 * math.sin(i / 7.0) + (1.6 if i % 17 == 9 else 0))
+        for i in range(n)
+    ]
+    rev_scale = 770.5 / max(1e-6, sum(rev_profile))
+    rev_series = [[ts, round(p * rev_scale, 2)]
+                  for (ts, _), p in zip(pop_series, rev_profile)]
     return {
         "vup": "示例主播Official",
         "anchor": "示例主播",
@@ -808,6 +927,12 @@ def demo_summary() -> dict:
         "pop_peak": max(v for _, v in pop_series),
         "pop_avg": round(sum(v for _, v in pop_series) / n),
         "has_pop": True,
+        "aud_series": aud_series,
+        "aud_peak": max(v for _, v in aud_series),
+        "has_aud": True,
+        "rev_series": rev_series,
+        "rev_peak": max(v for _, v in rev_series),
+        "has_rev": True,
         "watched_show": "1.2万人看过",
         "watched_recorded": "",
         "dm_peak": {"ts": t0 + 22 * 60, "count": 386},

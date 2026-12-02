@@ -24,6 +24,7 @@
   --primary-active: #d44f75;
   --primary-ink: #2a1019;
   --primary-lo: rgba(251, 114, 153, .12);
+  --bili-blue: #00aeec;          /* B 站蓝：房间观众曲线专用 */
 
   /* 语义色降饱和到莫兰迪区间，仍保留可辨的色相：鼠尾草绿 / 赭黄 / 雾蓝 */
   --live: #ef5b78;
@@ -2146,11 +2147,8 @@ input[type="checkbox"]:checked::after { transform: translateX(16px); background:
 /* 房间卡脉冲条容器 */
 .rc-pulse {
   width: 100%;
-  height: 32px;
-  margin-top: 8px;
+  height: 30px;
   position: relative;
-  background: var(--bg-soft);
-  border-radius: 4px;
   overflow: hidden;
 }
 .rc-pulse canvas {
@@ -2158,6 +2156,32 @@ input[type="checkbox"]:checked::after { transform: translateX(16px); background:
   width: 100%;
   height: 100%;
 }
+
+/* 房间卡双曲线：标题行左侧写含义、右侧写实时值，下方铺曲线 */
+.rc-chart {
+  width: 100%;
+  margin-top: 8px;
+  padding: 4px 8px 0;
+  background: var(--bg-soft);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.rc-chart-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--text-3);
+}
+.rc-chart-val {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.rc-aud { width: 100%; height: 34px; }
+.rc-aud canvas { display: block; width: 100%; height: 100%; }
 
 /* 直播心电图：全幅多层信号组件 */
 .ecg-wrap {

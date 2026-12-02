@@ -287,6 +287,15 @@ function onEvent(type, data) {
     }
     return;
   }
+  if (type === 'audience') {
+    const r = state.rooms.find((x) => x.room_id === data.room_id);
+    if (r) {
+      r.audience_now = data.audience;
+      r.audience_peak = data.peak;
+      if ($('#view-dashboard').classList.contains('active')) renderRoomGrid();
+    }
+    return;
+  }
   if (type === 'log') {
     // WS 建连会补发最近 100 条，与 init 时 REST 拉取的历史重叠：按指纹去重
     const fp = data.ts + '|' + (data.room_id || '') + '|' + data.msg;
@@ -462,6 +471,11 @@ function roomCard(r) {
     grid.push(item('直播时长', fmt.dur(r.live_sec), false, 'livedur'));
     if (r.retries) grid.push(item('重连', r.retries, false, 'retries'));
     grid.push(item('弹幕速率', `${r.rate_per_min} 条/分`, false, 'rate'));
+    if (r.audience_now) {
+      const audVal = fmt.n(r.audience_now)
+        + (r.audience_peak ? `（峰 ${fmt.n(r.audience_peak)}）` : '');
+      grid.push(item('房间观众', audVal, true, 'aud'));
+    }
     if (r.popularity_now) {
       const popVal = fmt.n(r.popularity_now)
         + (r.popularity_peak ? `（峰 ${fmt.n(r.popularity_peak)}）` : '');
@@ -552,7 +566,14 @@ function roomCard(r) {
     ${r.last_error && !r.connected ? `<div class="rc-err">⚠ ${fmt.esc(r.last_error)}</div>` : ''}
     ${videoLine}
     ${stats}
-    ${r.running ? '<div class="rc-pulse" aria-hidden="true"></div>' : ''}
+    ${r.running ? `<div class="rc-chart">
+      <div class="rc-chart-head"><span>房间观众</span><span class="rc-chart-val" data-f="audval">${r.audience_now ? fmt.n(r.audience_now) + ' 人' : '—'}</span></div>
+      <div class="rc-aud" aria-hidden="true"></div>
+    </div>` : ''}
+    ${r.running ? `<div class="rc-chart">
+      <div class="rc-chart-head"><span>弹幕</span><span class="rc-chart-val" data-f="pulseval">${r.rate_per_min} 条/分</span></div>
+      <div class="rc-pulse" aria-hidden="true"></div>
+    </div>` : ''}
     <div class="rc-foot">
       <a class="rc-enter" href="https://live.bilibili.com/${r.room_id}"
          target="_blank" rel="noopener" title="在 B 站新标签页打开该直播间">进直播间 ↗</a>
@@ -615,6 +636,45 @@ function syncRoomPulses() {
   }
 }
 
+/* 房间观众曲线：复用 PulseStrip，取最近 60 个采样点归一化绘制；
+   容器随卡片结构变化重建时同步重建实例 */
+const audCurves = new Map();        // roomId → PulseStrip
+
+function syncRoomAudCurves() {
+  const cards = $$('#roomGrid .room-card.recording[data-room-id]');
+  const aliveIds = new Set();
+  cards.forEach((card) => {
+    const id = card.dataset.roomId;
+    aliveIds.add(id);
+    const room = state.rooms.find((r) => String(r.room_id) === String(id));
+    if (!room) return;
+    const samples = Array.isArray(room.audience_samples) ? room.audience_samples : [];
+    const vals = samples.slice(-60).map((p) => Number(p[1]) || 0);
+    const container = card.querySelector('.rc-aud');
+    if (!container) return;
+    let curve = audCurves.get(id);
+    if (!vals.length) {
+      if (curve) { curve.destroy(); audCurves.delete(id); }
+      return;
+    }
+    const maxV = Math.max(1, ...vals);
+    const norm = vals.map((v) => v / maxV);
+    if (!curve || curve.container !== container) {
+      if (curve) curve.destroy();
+      curve = new PulseStrip(container, {
+        data: norm, mode: 'static', color: 'var(--bili-blue)',
+        srLabel: '近 25 分钟房间观众',
+      });
+      audCurves.set(id, curve);
+    } else {
+      curve.setData(norm);
+    }
+  });
+  for (const [id, curve] of audCurves) {
+    if (!aliveIds.has(id)) { curve.destroy(); audCurves.delete(id); }
+  }
+}
+
 /* 房间卡结构签名：只含影响卡片 DOM 结构的字段。
    随时间变化的数值（直播时长/重连次数/速率/人气/计数/视频大小与时长）不进签名，
    改由 patchRoomCard 就地更新——否则快照每 5s 都会重建卡片，导致呼吸动画中断、脉冲条闪烁 */
@@ -623,7 +683,7 @@ function roomStructSig(r) {
     r.phase, r.running, r.connected, r.live_status,
     r.anchor_name || r.vup, r.room_id, r.title,
     r.current_file, r.retries ? 1 : 0,
-    r.popularity_now ? 1 : 0, r.last_error,
+    r.popularity_now ? 1 : 0, r.audience_now ? 1 : 0, r.last_error,
     r.video_active, r.video_qn, r.record_video, r.notify,
     (state.settings && state.settings.video_enabled) ? 1 : 0,
   ].join('|');
@@ -645,10 +705,16 @@ function patchRoomCard(card, r) {
     setV('livedur', fmt.dur(r.live_sec));
     if (r.retries) setV('retries', String(r.retries));
     setV('rate', `${r.rate_per_min} 条/分`);
+    if (r.audience_now) {
+      setV('aud', fmt.n(r.audience_now)
+        + (r.audience_peak ? `（峰 ${fmt.n(r.audience_peak)}）` : ''));
+    }
     if (r.popularity_now) {
       setV('pop', fmt.n(r.popularity_now)
         + (r.popularity_peak ? `（峰 ${fmt.n(r.popularity_peak)}）` : ''));
     }
+    setT('audval', r.audience_now ? `${fmt.n(r.audience_now)} 人` : '—');
+    setT('pulseval', `${r.rate_per_min} 条/分`);
   }
   setT('dm', fmt.n(c.danmaku));
   setT('sc', fmt.n(c.super_chat));
@@ -684,6 +750,7 @@ function renderRoomGrid() {
     cardEls.clear();
     empty.hidden = false;
     syncRoomPulses();
+    syncRoomAudCurves();
     return;
   }
   empty.hidden = true;
@@ -749,6 +816,7 @@ function renderRoomGrid() {
   reconcileChildren(grid, roots);
 
   syncRoomPulses();
+  syncRoomAudCurves();
 }
 
 $('#roomGrid').addEventListener('click', async (e) => {
@@ -4423,8 +4491,8 @@ async function openReport(kind, path) {
         ${row('金礼物', '¥' + fmt.n(s.gift_amount))}
         ${row('弹幕峰值', fmt.n(s.dm_peak.count) + ' 条/分')}
       </div>
-      ${s.has_pop ? `<div class="hint" style="margin:0">人气曲线共 ${fmt.n(s.pop_points)} 个采样点（25 秒粒度），将绘制在战报图中。</div>`
-        : '<div class="hint" style="margin:0;color:var(--warn)">峰值/平均人气与曲线：该文件录制于人气采集上线前，历史数据无法回填（其余内容正常）。</div>'}
+      ${s.has_pop ? `<div class="hint" style="margin:0">人气采样共 ${fmt.n(s.pop_points)} 个点（25 秒粒度），战报仅保留峰值 / 平均人气指标卡。</div>`
+        : '<div class="hint" style="margin:0;color:var(--warn)">峰值/平均人气：该文件录制于人气采集上线前，历史数据无法回填（其余内容正常）。</div>'}
       ${(s.watched_show || s.watched_recorded) ? ''
         : '<div class="hint" style="margin:0">「累计看过」由新版录制器在直播中随人气采样保存；本场录制时该能力尚未生效，无法补取。</div>'}`;
   } catch (err) {
