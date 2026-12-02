@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 from recorder import __version__ as app_version
 from recorder import analysis as analysis_mod
+from recorder import autostart as autostart_mod
 from recorder import dedup as dedup_mod
 from recorder import highlights as highlights_mod
 from recorder import llm_analyze as llm_mod
@@ -81,6 +82,11 @@ def create_app() -> FastAPI:
                 mgr.settings.video_path())
         await mgr.start()
         app.state.mgr = mgr
+        # 开机自启动：配置为开启时按当前路径重写，程序目录移动后无需重新保存设置
+        try:
+            autostart_mod.sync(mgr.settings.autostart)
+        except OSError as e:
+            mgr.bus.log("warning", f"同步开机自启动失败：{e}")
         # 上次升级被强杀或走了手动替换时会留下备份 / 暂存目录，启动先清一遍
         with contextlib.suppress(Exception):
             updater_mod.sweep_leftovers()

@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 import server.app as app_mod
+from recorder import autostart as autostart_mod
 from recorder import bili_login as bili_login_mod
 from recorder import llm_analyze as llm_mod
 
@@ -62,6 +63,65 @@ def test_settings_whitespace_keeps_secrets(client, manager):
     assert manager.settings.sessdata == "KEEP-SESS"
     assert manager.settings.llm_api_key == "KEEP-KEY"
     assert r.json()["sessdata_set"] is True and r.json()["llm_key_set"] is True
+
+
+@pytest.mark.tc("TC-ASB-L03")
+def test_autostart_default_off(client):
+    """默认关闭：未传 autostart 时配置为 false，响应带平台支持标记。"""
+    r = client.put("/api/settings", json={"record_sc": True})
+    assert r.status_code == 200
+    assert r.json()["autostart"] is False
+    assert "autostart_supported" in r.json()
+
+
+@pytest.mark.tc("TC-ASB-B01")
+def test_autostart_enable_writes_registry(client, manager, monkeypatch):
+    """开启后调用系统登记并持久化；下次保存未带该字段时不再重复写注册表。"""
+    calls = []
+    monkeypatch.setattr(autostart_mod, "set_enabled",
+                        lambda on: calls.append(on))
+
+    r = client.put("/api/settings", json={"autostart": True})
+    assert r.status_code == 200
+    assert r.json()["autostart"] is True
+    assert calls == [True]
+    assert manager.settings.autostart is True
+
+    r2 = client.put("/api/settings", json={"record_sc": True})
+    assert r2.status_code == 200
+    assert r2.json()["autostart"] is True
+    assert calls == [True]
+
+
+@pytest.mark.tc("TC-ASB-B02")
+def test_autostart_disable_removes_registry(client, monkeypatch):
+    """关闭时同样调用系统登记（删除启动项）。"""
+    calls = []
+    monkeypatch.setattr(autostart_mod, "set_enabled",
+                        lambda on: calls.append(on))
+    client.put("/api/settings", json={"autostart": True})
+    r = client.put("/api/settings", json={"autostart": False})
+    assert r.status_code == 200
+    assert r.json()["autostart"] is False
+    assert calls == [True, False]
+
+
+@pytest.mark.tc("TC-ASB-E01")
+def test_autostart_write_failure_400(client, manager, monkeypatch):
+    """注册表写入失败：400 且配置不落盘，仍是关闭状态。"""
+    def boom(on: bool) -> None:
+        raise OSError("拒绝访问")
+
+    monkeypatch.setattr(autostart_mod, "set_enabled", boom)
+    r = client.put("/api/settings", json={"autostart": True})
+    assert r.status_code == 400
+    assert manager.settings.autostart is False
+
+    import json
+    from recorder import config as config_mod
+    if config_mod.SETTINGS_FILE.exists():
+        saved = json.loads(config_mod.SETTINGS_FILE.read_text(encoding="utf-8"))
+        assert saved.get("autostart", False) is False
 
 
 @pytest.mark.tc("TC-SET-E01")

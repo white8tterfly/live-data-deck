@@ -2653,6 +2653,12 @@ function fillSettings() {
   $('#swAnon').checked = s.anonymize !== false;
   $('#swSanitize').checked = s.sanitize_text !== false;
   $('#swAutoStart').checked = s.auto_start !== false;
+  const autoSup = s.autostart_supported === true;
+  $('#swAutostart').checked = autoSup && !!s.autostart;
+  $('#swAutostart').disabled = !autoSup;
+  if (!autoSup) {
+    $('#autostartHint').textContent = '仅支持 Windows，当前系统无法登记开机自启动';
+  }
   $('#setPoll').value = s.offline_poll_sec || 45;
   $('#setIdle').value = s.idle_stop_minutes ?? 0;
   $('#swVideoEnabled').checked = !!s.video_enabled;
@@ -2691,7 +2697,7 @@ function setSettingsDirty(v) {
 const SETTINGS_FIELDS = ['#setSess', '#setSalt', '#setDataDir', '#setLogDir',
   '#swAutoReport', '#setReportDir', '#setReportHook',
   '#swSc', '#swGifts', '#swEmoticon', '#swModeration', '#swAnon', '#swSanitize', '#swAutoStart',
-  '#setPoll', '#setIdle',
+  '#swAutostart', '#setPoll', '#setIdle',
   '#swVideoEnabled', '#setVideoQn', '#setVideoMinFree', '#setVideoDir',
   '#swLlmAuto', '#setLlmBase', '#setLlmKey', '#setLlmModel'];
 SETTINGS_FIELDS.forEach((sel) => {
@@ -2721,6 +2727,7 @@ function collectSettingsPatch() {
     anonymize: $('#swAnon').checked,
     sanitize_text: $('#swSanitize').checked,
     auto_start: $('#swAutoStart').checked,
+    autostart: $('#swAutostart').checked,
     offline_poll_sec: Number($('#setPoll').value) || 45,
     idle_stop_minutes: Number($('#setIdle').value) || 0,
     video_enabled: $('#swVideoEnabled').checked,

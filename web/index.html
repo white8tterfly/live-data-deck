@@ -483,6 +483,9 @@
           <div class="switch-row"><div><div class="sw-title">启动服务即自动录制弹幕</div>
             <div class="hint">启动后自动连接所有「弹幕启用」的房间（视频直录按房间独立开关联动）</div></div>
             <input type="checkbox" id="swAutoStart" checked></div>
+          <div class="switch-row"><div><div class="sw-title">开机自启动</div>
+            <div class="hint" id="autostartHint">登录 Windows 后自动在后台启动服务（不自动打开浏览器），仅当前用户生效</div></div>
+            <input type="checkbox" id="swAutostart"></div>
           <div class="sub-divider">调度参数</div>
           <div class="form-row">
             <label>未开播轮询间隔（秒，最小 10）</label>
@@ -1101,4 +1104,4 @@
 <!-- 脚本同样带 ?v=N 防缓存，改对应 js 后把 N 加一 -->
 <script src="/onboarding.js?v=14"></script>
 <script src="/pulse-strip.js?v=9"></script>
-<script src="/app.js?v=90"></script>
+<script src="/app.js?v=91"></script>

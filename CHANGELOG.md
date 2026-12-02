@@ -3,6 +3,14 @@
 本文件记录直播数据舱 Live Data Deck 的版本改动。更早的版本与安装包见
 [GitHub Releases](https://github.com/white8tterfly/live-data-deck/releases)。
 
+## 未发布
+
+### 新增
+
+- 设置页「基础与策略 → 录制策略」新增「开机自启动」开关，默认关闭。开启后写入当前用户
+  Windows 启动项（无需管理员），登录后自动在后台启动服务、不弹浏览器；绿色版指向 exe，
+  源码运行指向 pythonw / python + run.py；程序目录移动后启动时自动校正路径。
+
 ## v1.6.11 — 2026-12-02
 
 ### 修复

@@ -12,6 +12,8 @@ import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
+from . import autostart
+
 # 打包成绿色版（PyInstaller 冻结）后：
 #   ROOT_DIR      = exe 所在目录（可写，config/data/.env 都放这里，用户可见）
 #   RESOURCE_DIR  = sys._MEIPASS（只读，存放 web 静态资源）
@@ -33,8 +35,8 @@ ENV_FILE = ROOT_DIR / ".env"
 
 _BOOL_FIELDS = ("record_sc", "record_gifts", "filter_pure_emoticon",
                 "record_moderation",
-                "anonymize", "sanitize_text", "auto_start", "video_enabled",
-                "llm_auto_analyze", "auto_report")
+                "anonymize", "sanitize_text", "auto_start", "autostart",
+                "video_enabled", "llm_auto_analyze", "auto_report")
 _INT_FIELDS = ("offline_poll_sec", "idle_stop_minutes",
                "video_qn", "video_min_free_gb")
 _STR_FIELDS = ("anon_salt", "data_dir", "records_subdir", "weak_subdir",
@@ -165,6 +167,7 @@ class Settings:
     offline_poll_sec: int = 45           # 未开播轮询间隔
     idle_stop_minutes: int = 0           # 全部关播 N 分钟后自动停止（0=不启用）
     auto_start: bool = True              # 服务启动后自动录制 enabled 房间
+    autostart: bool = False              # 登录 Windows 后自动起服务（默认关）
     # 后处理去重：关心用户名单（全量保留，不去重）
     # key: 纯数字=真实 UID；16 位十六进制=录制文件里的 uid_anon
     cared_users: list[dict] = field(default_factory=list)
@@ -243,6 +246,7 @@ class Settings:
         d["video_dir_effective"] = str(self.video_path())
         d["log_dir_effective"] = str(self.log_path())
         d["report_dir_effective"] = str(self.report_path())
+        d["autostart_supported"] = autostart.is_supported()
         return d
 
 
@@ -404,6 +408,12 @@ class SettingsStore:
         if s.video_qn not in VIDEO_QN_CHOICES:
             raise ValueError(f"画质档位无效，可选：{VIDEO_QN_CHOICES}")
         s.video_min_free_gb = min(max(s.video_min_free_gb, 1), 1000)
+        # 启动项属于系统副作用，写完再落配置：写失败时配置保持原值，避免「显示已开、实际没生效」
+        if "autostart" in patch:
+            try:
+                autostart.set_enabled(s.autostart)
+            except OSError as e:
+                raise ValueError(f"开机自启动设置失败：{e}")
         self.settings = s
         self.save()
         return s
