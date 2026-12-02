@@ -402,6 +402,11 @@ body {
 }
 .upd-state.err { border-color: var(--danger); background: transparent; color: var(--danger-hi); }
 .upd-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.upd-source {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+.upd-source .select { min-width: 168px; }
 .upd-progress { margin-top: var(--space-3); }
 .upd-bar { height: 8px; border-radius: 999px; background: var(--panel-2); overflow: hidden; }
 .upd-bar span {

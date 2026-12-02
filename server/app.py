@@ -210,12 +210,12 @@ def create_app() -> FastAPI:
     # 在线更新
     @app.get("/api/update/status")
     async def update_status():
-        """更新状态只读本地缓存，不访问 GitHub，前端可放心轮询。"""
+        """更新状态只读本地缓存，不访问更新源，前端可放心轮询。"""
         return updater_mod.status()
 
     @app.post("/api/update/check")
     async def update_check():
-        """手动检查更新，忽略每日节流；网络或限流失败按 502 返回可读提示。"""
+        """手动检查更新，忽略每日节流；按设置自动或固定 GitHub / Gitee，失败按 502 返回可读提示。"""
         try:
             return await asyncio.to_thread(updater_mod.refresh)
         except updater_mod.UpdateError as e:

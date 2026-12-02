@@ -17,9 +17,10 @@ import pytest
 from recorder import updater
 
 
-def _info(version="9.9.9", sha=None):
-    """造一份与 GitHub 响应同构的发布信息。"""
+def _info(version="9.9.9", sha=None, source="github"):
+    """造一份与 GitHub / Gitee 响应同构的发布信息。"""
     return {
+        "source": source,
         "tag": "v" + version,
         "version": version,
         "name": "LiveDataDeck " + version,
@@ -122,7 +123,8 @@ def test_status_reports_cached_newer_version(isolated_paths):
 
 def test_refresh_writes_cache(monkeypatch, isolated_paths):
     """手动检查成功后写入最新版本与检查时间。"""
-    monkeypatch.setattr(updater, "check_latest", lambda timeout=15.0: _info("9.9.9"))
+    monkeypatch.setattr(updater, "check_latest",
+                        lambda source=None, timeout=15.0: _info("9.9.9"))
     st = updater.refresh()
     assert st["has_update"] is True
     saved = updater._load_state()
@@ -134,7 +136,7 @@ def test_auto_check_respects_daily_interval(monkeypatch, isolated_paths):
     """24 小时内不重复请求 GitHub。"""
     calls = []
     monkeypatch.setattr(updater, "check_latest",
-                        lambda timeout=15.0: calls.append(1) or _info())
+                        lambda source=None, timeout=15.0: calls.append(1) or _info())
     updater._save_state({"last_check_at": time.time(), "latest": _info("9.9.9")})
     updater.start_auto_check()
     time.sleep(0.15)
@@ -143,7 +145,7 @@ def test_auto_check_respects_daily_interval(monkeypatch, isolated_paths):
 
 def test_auto_check_failure_is_silent(monkeypatch, isolated_paths):
     """启动检查失败不写检查时间，也不抛出异常到调用方。"""
-    def boom(timeout=15.0):
+    def boom(source=None, timeout=15.0):
         raise updater.UpdateError("离线")
 
     monkeypatch.setattr(updater, "check_latest", boom)
@@ -222,21 +224,24 @@ def test_download_rejects_bad_sha256(monkeypatch, isolated_paths):
 # 接口
 
 def test_update_status_endpoint(client):
-    """状态接口返回当前版本与发布页地址，不需要访问网络。"""
+    """状态接口返回当前版本、更新源与发布页地址，不需要访问网络。"""
     body = client.get("/api/update/status").json()
     assert body["current"] == updater.app_version
+    assert body["source"] == "auto"
+    assert body["active_source"] == "github"
     assert body["releases_page"].endswith("/releases")
     assert body["auto_supported"] is False
 
 
 def test_update_check_endpoint(client, monkeypatch):
     """手动检查走 200 并更新状态；网络错误按 502 返回可读信息。"""
-    monkeypatch.setattr(updater, "check_latest", lambda timeout=15.0: _info("9.9.9"))
+    monkeypatch.setattr(updater, "check_latest",
+                        lambda source=None, timeout=15.0: _info("9.9.9"))
     r = client.post("/api/update/check")
     assert r.status_code == 200
     assert r.json()["has_update"] is True
 
-    def boom(timeout=15.0):
+    def boom(source=None, timeout=15.0):
         raise updater.UpdateError("无法连接更新服务")
 
     monkeypatch.setattr(updater, "check_latest", boom)
@@ -460,3 +465,214 @@ def test_wait_apply_started_ignores_stale_log(tmp_path):
 def test_apply_script_skips_wait_for_zero_pid():
     """WaitPid=0 时脚本直接替换，便于手动补跑。"""
     assert "if ($WaitPid -gt 0)" in updater._APPLY_PS1
+
+
+# 双源选择
+
+class _JsonResp:
+    def __init__(self, data, status):
+        self._data = data
+        self.status_code = status
+
+    def json(self):
+        return self._data
+
+
+class _JsonClient:
+    def __init__(self, data, status=200):
+        self.data, self.status = data, status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def get(self, url, headers=None):
+        return _JsonResp(self.data, self.status)
+
+
+class _PayloadClient:
+    """按下载地址返回不同内容，用于模拟主源坏包、备用源好包。"""
+
+    def __init__(self, payloads):
+        self.payloads = payloads
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def stream(self, method, url, headers=None):
+        return _FakeStream(self.payloads[url])
+
+
+def test_configured_source_reads_settings(isolated_paths):
+    """更新源从 settings.json 读取，非法值或坏文件一律回退 auto。"""
+    path = isolated_paths["config_dir"] / "settings.json"
+    assert updater.configured_source() == "auto"
+    path.write_text(json.dumps({"update_source": "Gitee"}), encoding="utf-8")
+    assert updater.configured_source() == "gitee"
+    path.write_text(json.dumps({"update_source": "ftp"}), encoding="utf-8")
+    assert updater.configured_source() == "auto"
+    path.write_text("{bad json", encoding="utf-8")
+    assert updater.configured_source() == "auto"
+
+
+def test_check_gitee_parses_release_and_assets(monkeypatch):
+    """Gitee 发行版自带 assets，能挑出 Windows 包并解析正文 SHA256。"""
+    digest = "c" * 64
+    payload = {
+        "id": 1398933,
+        "tag_name": "v9.9.9",
+        "name": "v9.9.9",
+        "body": f"SHA256：{digest}",
+        "created_at": "2026-12-03T00:00:00+08:00",
+        "assets": [
+            {"name": "v9.9.9.zip",
+             "browser_download_url": "https://gitee.com/w/r/archive/v9.9.9.zip"},
+            {"name": "LiveDataDeck-9.9.9-windows-x64.zip",
+             "browser_download_url": "https://gitee.com/w/r/releases/download/v9.9.9/pkg.zip"},
+        ],
+    }
+    monkeypatch.setattr(updater.httpx, "Client", lambda **kw: _JsonClient(payload))
+    info = updater._check_gitee()
+    assert info["source"] == "gitee"
+    assert info["version"] == "9.9.9"
+    assert info["asset"]["name"] == "LiveDataDeck-9.9.9-windows-x64.zip"
+    assert info["asset"]["url"].startswith("https://gitee.com/")
+    assert info["html_url"] == \
+        "https://gitee.com/white_8tterfly/live-data-deck/releases/tag/v9.9.9"
+    assert info["sha256"] == digest
+
+
+def test_check_auto_prefers_newer_version(monkeypatch):
+    """两端都可用时取版本更高的一方。"""
+    monkeypatch.setattr(updater, "_check_github",
+                        lambda timeout=15.0: _info("9.9.8"))
+    monkeypatch.setattr(updater, "_check_gitee",
+                        lambda timeout=15.0: _info("9.9.9", source="gitee"))
+    info = updater._check_auto()
+    assert info["source"] == "gitee"
+    assert info["version"] == "9.9.9"
+
+
+def test_check_auto_falls_back_to_reachable_source(monkeypatch):
+    """一端失败时使用另一端，不把整体检查判死。"""
+    def boom(timeout=15.0):
+        raise updater.UpdateError("连不上")
+
+    monkeypatch.setattr(updater, "_check_github", boom)
+    monkeypatch.setattr(updater, "_check_gitee",
+                        lambda timeout=15.0: _info("9.9.9", source="gitee"))
+    info = updater._check_auto()
+    assert info["source"] == "gitee"
+
+
+def test_check_auto_raises_when_both_fail(monkeypatch):
+    """两端都失败时抛出带两端原因的 UpdateError。"""
+    def boom(timeout=15.0):
+        raise updater.UpdateError("超时")
+
+    monkeypatch.setattr(updater, "_check_github", boom)
+    monkeypatch.setattr(updater, "_check_gitee", boom)
+    with pytest.raises(updater.UpdateError) as err:
+        updater._check_auto()
+    text = str(err.value)
+    assert "GitHub" in text and "Gitee" in text
+
+
+def test_check_auto_probes_speed_and_keeps_alternate(monkeypatch):
+    """同版本时按首包耗时选源，并把另一端留作下载备用。"""
+    gh = _info("9.9.9", source="github")
+    ge = _info("9.9.9", source="gitee")
+    ge["asset"]["url"] = "https://gitee.com/x.zip"
+    monkeypatch.setattr(updater, "_check_github", lambda timeout=15.0: gh)
+    monkeypatch.setattr(updater, "_check_gitee", lambda timeout=15.0: ge)
+    monkeypatch.setattr(updater, "_probe_latency",
+                        lambda url, timeout=6.0: 1.2 if "gitee.com" in url else 0.3)
+    info = updater._check_auto()
+    assert info["source"] == "github"
+    assert info["alternates"][0]["source"] == "gitee"
+    assert info["alternates"][0]["sha256"] == info["sha256"]
+
+
+def test_check_auto_skips_alternate_when_sha_differs(monkeypatch):
+    """两端同版本但 SHA 不一致时不能当镜像互换。"""
+    gh = _info("9.9.9", sha="a" * 64, source="github")
+    ge = _info("9.9.9", sha="b" * 64, source="gitee")
+    ge["asset"]["url"] = "https://gitee.com/x.zip"
+    monkeypatch.setattr(updater, "_check_github", lambda timeout=15.0: gh)
+    monkeypatch.setattr(updater, "_check_gitee", lambda timeout=15.0: ge)
+    monkeypatch.setattr(updater, "_probe_latency", lambda url, timeout=6.0: 0.5)
+    assert "alternates" not in updater._check_auto()
+
+
+def test_check_latest_fixed_source_does_not_query_other(monkeypatch):
+    """固定源只访问该源，不做静默回退。"""
+    calls = []
+    monkeypatch.setattr(updater, "_check_github",
+                        lambda timeout=15.0: calls.append("gh") or _info())
+    monkeypatch.setattr(updater, "_check_gitee",
+                        lambda timeout=15.0: calls.append("ge")
+                        or _info(source="gitee"))
+    info = updater.check_latest("gitee")
+    assert info["source"] == "gitee"
+    assert calls == ["ge"]
+
+
+def test_check_latest_fixed_source_propagates_error(monkeypatch):
+    """固定源不可用时直接报错，不偷偷换到另一端。"""
+    def boom(timeout=15.0):
+        raise updater.UpdateError("超时")
+
+    monkeypatch.setattr(updater, "_check_github", boom)
+    monkeypatch.setattr(updater, "_check_gitee", lambda timeout=15.0: _info())
+    with pytest.raises(updater.UpdateError):
+        updater.check_latest("github")
+
+
+def test_status_reports_configured_and_active_source(monkeypatch, isolated_paths):
+    """状态同时给出配置源与实际生效源，无缓存时按配置源给发布页。"""
+    cfg = isolated_paths["config_dir"]
+    (cfg / "settings.json").write_text(
+        json.dumps({"update_source": "gitee"}), encoding="utf-8")
+    updater._save_state({"last_check_at": 1.0,
+                         "latest": _info("9.9.9", source="github")})
+    st = updater.status()
+    assert st["source"] == "gitee"
+    assert st["active_source"] == "github"
+    assert st["releases_page"].startswith("https://github.com/")
+
+    updater._save_state({"last_check_at": 0.0, "latest": None})
+    st = updater.status()
+    assert st["active_source"] == "gitee"
+    assert st["releases_page"].startswith("https://gitee.com/")
+
+
+def test_download_retries_alternate_on_sha_mismatch(monkeypatch, isolated_paths):
+    """主源下载内容哈希不对时，换同版本备用源重试并成功进入 ready。"""
+    good = b"correct-zip" * 50
+    info = _info("9.9.9", sha=hashlib.sha256(good).hexdigest())
+    info["asset"]["size"] = len(good)
+    alt_url = ("https://gitee.com/white_8tterfly/live-data-deck/releases/"
+               "download/v9.9.9/pkg.zip")
+    info["alternates"] = [{
+        "source": "gitee",
+        "asset": {"name": info["asset"]["name"], "size": len(good),
+                  "url": alt_url},
+        "sha256": info["sha256"],
+    }]
+    updater._save_state({"last_check_at": 1.0, "latest": info})
+    monkeypatch.setattr(updater, "auto_supported", lambda: True)
+    monkeypatch.setattr(
+        updater.httpx, "Client",
+        lambda **kw: _PayloadClient({info["asset"]["url"]: b"broken",
+                                     alt_url: good}))
+
+    updater.start_download()
+    job = _wait_job("ready")
+    assert job["error"] == ""
+    target = updater.download_dir() / info["asset"]["name"]
+    assert target.read_bytes() == good

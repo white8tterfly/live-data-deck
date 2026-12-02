@@ -34,6 +34,15 @@ def test_settings_invalid_values_400(client):
                       json={"offline_poll_sec": -1}).status_code == 400
 
 
+def test_settings_update_source_choices(client):
+    """更新源只接受 auto / github / gitee，保存后回显。"""
+    r = client.put("/api/settings", json={"update_source": "Gitee"})
+    assert r.status_code == 200
+    assert r.json()["update_source"] == "gitee"
+    assert client.put("/api/settings",
+                      json={"update_source": "ftp"}).status_code == 400
+
+
 @pytest.mark.tc("TC-SET-I08")
 def test_settings_response_hides_secrets(client):
     """凭证不出端：响应体不含 sessdata / llm_api_key 明文，只有 *_set 布尔。"""

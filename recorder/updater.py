@@ -1,6 +1,7 @@
-"""在线自动升级：检查 GitHub Releases、缓存结果、下载校验升级包、退出后替换程序文件。
+"""在线自动升级：检查 GitHub / Gitee 发行版、缓存结果、下载校验升级包、退出后替换程序文件。
 
-更新源固定为本项目的公开仓库，不接受前端传入地址；升级包必须通过发布正文里的
+更新源只认本项目的两个公开仓库（GitHub 与 Gitee 镜像），不接受前端传入地址。
+默认自动并发检查两端，同版本时按下载首包耗时择优；升级包必须通过发布正文里的
 SHA256 校验才会被安装。自动替换只对 Windows 绿色版（PyInstaller 冻结运行）开放，
 源码运行时仅提供检查结果。
 
@@ -20,6 +21,7 @@ import sys
 import threading
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -27,11 +29,25 @@ import httpx
 from recorder import __version__ as app_version
 from recorder import config as config_mod
 
-REPO = "white8tterfly/live-data-deck"
-LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
-RELEASES_PAGE = f"https://github.com/{REPO}/releases"
+# GitHub 与 Gitee 的 owner 不同（Gitee 多了下划线），两个仓库发布同版本安装包
+GITHUB_REPO = "white8tterfly/live-data-deck"
+GITEE_REPO = "white_8tterfly/live-data-deck"
+REPO = GITHUB_REPO
+GITHUB_LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+GITEE_LATEST_API = f"https://gitee.com/api/v5/repos/{GITEE_REPO}/releases/latest"
+LATEST_API = GITHUB_LATEST_API
+GITHUB_RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases"
+GITEE_RELEASES_PAGE = f"https://gitee.com/{GITEE_REPO}/releases"
+RELEASES_PAGE = GITHUB_RELEASES_PAGE
+SOURCE_PAGES = {"github": GITHUB_RELEASES_PAGE, "gitee": GITEE_RELEASES_PAGE}
+SOURCE_LABELS = {"github": "GitHub", "gitee": "Gitee"}
 CHECK_INTERVAL_SEC = 24 * 3600
 DOWNLOAD_TIMEOUT = httpx.Timeout(30.0, connect=15.0, read=120.0)
+# 自动模式并发检查两端的超时；比单源检查短，避免一端被墙时整体等太久
+AUTO_CHECK_TIMEOUT = 10.0
+# 测速只取下载地址开头的 64KB，够判断连通性与首包延迟，不浪费流量
+PROBE_TIMEOUT = 6.0
+_PROBE_BYTES = 64 * 1024
 
 _STATE_NAME = "update_state.json"
 _DOWNLOAD_DIR = "update"
@@ -120,18 +136,21 @@ def pick_asset(assets: list, version: str) -> dict | None:
     return candidates[0]
 
 
-def check_latest(timeout: float = 15.0) -> dict:
-    """访问 GitHub Releases 取最新版本信息。
+def configured_source() -> str:
+    """读取设置里的更新源；文件缺失、损坏或取值非法时回退 auto。"""
+    try:
+        raw = json.loads(config_mod.SETTINGS_FILE.read_text(encoding="utf-8"))
+        value = str(raw.get("update_source") or "auto").strip().lower()
+    except (OSError, ValueError):
+        return "auto"
+    return value if value in config_mod.UPDATE_SOURCE_CHOICES else "auto"
 
-    返回的字典只含更新需要的字段；网络失败、GitHub 限流、响应缺少版本号时抛 UpdateError。
-    """
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": f"LiveDataDeck/{app_version}",
-    }
+
+def _get_json(url: str, headers: dict, timeout: float) -> dict:
+    """请求一个 JSON 接口并做统一的网络错误映射。"""
     try:
         with httpx.Client(timeout=timeout, follow_redirects=True) as client:
-            resp = client.get(LATEST_API, headers=headers)
+            resp = client.get(url, headers=headers)
     except httpx.HTTPError as e:
         raise UpdateError(f"无法连接更新服务：{e}") from e
     if resp.status_code == 403:
@@ -144,23 +163,179 @@ def check_latest(timeout: float = 15.0) -> dict:
         data = resp.json()
     except ValueError as e:
         raise UpdateError("更新服务返回内容无法解析") from e
+    if not isinstance(data, dict):
+        raise UpdateError("更新服务返回内容无法解析")
+    return data
 
+
+def _release_info(source: str, data: dict, page: str) -> dict:
+    """把两端的发行版响应整理成统一结构。
+
+    GitHub 与 Gitee 的字段名基本一致；Gitee 没有 `published_at` 用 `created_at` 顶替，
+    资产不带 `size` 时保持 0，下载阶段再以 content-length 为准。
+    """
     tag = str(data.get("tag_name") or "").strip()
     version = tag.lstrip("vV")
     if not parse_version(version):
         raise UpdateError("发布标签缺少可识别的版本号")
     body = str(data.get("body") or "")
     asset = pick_asset(data.get("assets") or [], version)
+    if asset:
+        asset = dict(asset)
+    default_page = f"{page}/tag/{tag}" if tag else page
     return {
+        "source": source,
         "tag": tag,
         "version": version,
         "name": str(data.get("name") or tag),
-        "published_at": str(data.get("published_at") or ""),
-        "html_url": str(data.get("html_url") or RELEASES_PAGE),
+        "published_at": str(data.get("published_at")
+                            or data.get("created_at") or ""),
+        "html_url": str(data.get("html_url") or default_page),
         "notes": body[:_MAX_NOTES],
         "asset": asset,
         "sha256": extract_sha256(body),
     }
+
+
+def _check_github(timeout: float = 15.0) -> dict:
+    """访问 GitHub Releases 取最新版本信息。"""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": f"LiveDataDeck/{app_version}",
+    }
+    data = _get_json(GITHUB_LATEST_API, headers, timeout)
+    return _release_info("github", data, GITHUB_RELEASES_PAGE)
+
+
+def _check_gitee(timeout: float = 15.0) -> dict:
+    """访问 Gitee 发行版接口取最新版本信息。
+
+    Gitee 的 latest 响应自带 assets（名称 + 下载地址），不需要再查 attach_files；
+    资产没有 size 字段，由 pick_asset 记 0。
+    """
+    headers = {"User-Agent": f"LiveDataDeck/{app_version}"}
+    data = _get_json(GITEE_LATEST_API, headers, timeout)
+    return _release_info("gitee", data, GITEE_RELEASES_PAGE)
+
+
+def _asset_name(info: dict) -> str:
+    return str(((info.get("asset") or {}).get("name")) or "")
+
+
+def _upgradable(info: dict) -> bool:
+    """该源的发布信息是否足以走自动升级（有包、有下载地址、有 SHA256）。"""
+    asset = info.get("asset") or {}
+    return bool(str(asset.get("url") or "").startswith("https://")
+                and info.get("sha256"))
+
+
+def _probe_latency(url: str, timeout: float = PROBE_TIMEOUT) -> float | None:
+    """测下载地址首包耗时：Range 取 64KB，返回秒数，失败返回 None。
+
+    只用于同版本时在两个镜像之间做取舍；失败不影响检查结果本身。
+    """
+    if not str(url).startswith("https://"):
+        return None
+    timeout = min(max(timeout, 1.0), PROBE_TIMEOUT)
+    headers = {
+        "User-Agent": f"LiveDataDeck/{app_version}",
+        "Range": f"bytes=0-{_PROBE_BYTES - 1}",
+    }
+    start = time.monotonic()
+    got = 0
+    try:
+        with httpx.Client(timeout=httpx.Timeout(timeout, connect=min(timeout, 5.0)),
+                          follow_redirects=True) as client:
+            with client.stream("GET", url, headers=headers) as resp:
+                if resp.status_code >= 400:
+                    return None
+                for chunk in resp.iter_bytes(16 * 1024):
+                    got += len(chunk)
+                    if got >= 16 * 1024:
+                        break
+    except httpx.HTTPError:
+        return None
+    return (time.monotonic() - start) if got else None
+
+
+def _prefer_source(a: dict, b: dict, timeout: float) -> dict:
+    """两端都检查成功时选一个：版本优先，同版本看可否升级，再比首包速度。"""
+    if is_newer(b.get("version", ""), a.get("version", "")):
+        return b
+    if is_newer(a.get("version", ""), b.get("version", "")):
+        return a
+    ua, ub = _upgradable(a), _upgradable(b)
+    if ua != ub:
+        return a if ua else b
+    if not ua:
+        # 两端都缺安装包时保持 GitHub 优先，避免状态在两端之间来回跳
+        return a
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fa = pool.submit(_probe_latency, a["asset"]["url"], timeout)
+        fb = pool.submit(_probe_latency, b["asset"]["url"], timeout)
+        ta, tb = fa.result(), fb.result()
+    if ta is None and tb is None:
+        return a
+    if ta is None:
+        return b
+    if tb is None:
+        return a
+    return b if tb < ta else a
+
+
+def _check_auto(timeout: float = 15.0) -> dict:
+    """并发检查两端，择优返回；一端失败时用另一端。"""
+    budget = min(timeout, AUTO_CHECK_TIMEOUT)
+    results: dict[str, dict] = {}
+    errors: dict[str, str] = {}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = {
+            pool.submit(_check_github, budget): "github",
+            pool.submit(_check_gitee, budget): "gitee",
+        }
+        for fut in futures:
+            source = futures[fut]
+            try:
+                results[source] = fut.result()
+            except Exception as e:
+                # 单源失败只记录原因，由另一端兜底
+                errors[source] = str(e) or "未知错误"
+    if not results:
+        detail = "；".join(
+            f"{SOURCE_LABELS[s]}：{errors.get(s, '未知错误')}"
+            for s in ("github", "gitee"))
+        raise UpdateError(f"GitHub 与 Gitee 均无法连接（{detail}）")
+    if len(results) == 1:
+        return next(iter(results.values()))
+    chosen = _prefer_source(results["github"], results["gitee"], timeout)
+    other = results["gitee"] if chosen is results["github"] else results["github"]
+    # 同版本、同名包、同 SHA 才当作可互换的镜像，下载失败时换源重试一次
+    if (chosen.get("version") == other.get("version")
+            and _asset_name(chosen)
+            and _asset_name(chosen) == _asset_name(other)
+            and chosen.get("sha256")
+            and chosen.get("sha256") == other.get("sha256")):
+        chosen["alternates"] = [{
+            "source": other.get("source") or "",
+            "asset": other.get("asset"),
+            "sha256": other.get("sha256"),
+        }]
+    return chosen
+
+
+def check_latest(source: str | None = None, timeout: float = 15.0) -> dict:
+    """按更新源检查最新版本。
+
+    source 为空时读设置；auto 会并发检查两端，github / gitee 只访问指定源。
+    网络失败、限流或响应缺少版本号时抛 UpdateError。
+    """
+    src = source if source in config_mod.UPDATE_SOURCE_CHOICES else configured_source()
+    if src == "github":
+        return _check_github(timeout)
+    if src == "gitee":
+        return _check_gitee(timeout)
+    return _check_auto(timeout)
+
 
 
 def _load_state() -> dict:
@@ -213,7 +388,7 @@ def _perform_check() -> dict:
             raise UpdateError("正在检查更新，请稍候")
         _checking = True
     try:
-        info = check_latest()
+        info = check_latest(configured_source())
     finally:
         with _check_lock:
             _checking = False
@@ -300,6 +475,7 @@ def _public_latest(info: dict | None) -> dict | None:
         "tag": info.get("tag") or "",
         "version": info.get("version") or "",
         "name": info.get("name") or "",
+        "source": info.get("source") or "github",
         "published_at": info.get("published_at") or "",
         "html_url": info.get("html_url") or RELEASES_PAGE,
         "notes": info.get("notes") or "",
@@ -316,6 +492,10 @@ def status() -> dict:
     asset = (latest or {}).get("asset")
     sha = (latest or {}).get("sha256") or ""
     job = get_job()
+    preferred = configured_source()
+    active = (latest or {}).get("source")
+    if active not in SOURCE_PAGES:
+        active = "gitee" if preferred == "gitee" else "github"
     return {
         "current": app_version,
         "auto_supported": auto_supported(),
@@ -324,11 +504,13 @@ def status() -> dict:
         "interval_hours": CHECK_INTERVAL_SEC // 3600,
         "last_check_at": float(state.get("last_check_at") or 0),
         "checking": is_checking(),
+        "source": preferred,
+        "active_source": active,
         "latest": _public_latest(latest),
         "has_update": has_update,
         "upgradable": bool(has_update and asset and sha),
         "job": job,
-        "releases_page": RELEASES_PAGE,
+        "releases_page": SOURCE_PAGES[active],
     }
 
 
@@ -373,21 +555,20 @@ def start_download() -> dict:
     return get_job()
 
 
-def _download_worker(info: dict, target: Path) -> None:
-    """后台下载并校验；失败时清理半成品，任务状态置 error。"""
-    asset = info["asset"]
-    expected = str(info.get("sha256") or "").lower()
-    part = target.with_name(target.name + ".part")
-    target.parent.mkdir(parents=True, exist_ok=True)
+def _download_once(url: str, size_hint: int, part: Path) -> tuple[int, str]:
+    """把升级包流式写入 .part，返回 (字节数, SHA256 十六进制)。
+
+    只负责传输，不比对哈希；HTTP 或网络错误统一转成 UpdateError。
+    """
     digest = hashlib.sha256()
     received = 0
     headers = {"User-Agent": f"LiveDataDeck/{app_version}"}
     try:
         with httpx.Client(timeout=DOWNLOAD_TIMEOUT, follow_redirects=True) as client:
-            with client.stream("GET", asset["url"], headers=headers) as resp:
+            with client.stream("GET", url, headers=headers) as resp:
                 if resp.status_code >= 400:
                     raise UpdateError(f"下载失败（HTTP {resp.status_code}）")
-                total = int(resp.headers.get("content-length") or asset.get("size") or 0)
+                total = int(resp.headers.get("content-length") or size_hint or 0)
                 with part.open("wb") as f:
                     for chunk in resp.iter_bytes(256 * 1024):
                         if not chunk:
@@ -397,18 +578,71 @@ def _download_worker(info: dict, target: Path) -> None:
                         received += len(chunk)
                         pct = int(received * 100 / total) if total else 0
                         _set_job(progress=min(pct, 99), received=received, total=total)
+    except httpx.HTTPError as e:
+        raise UpdateError(f"下载失败：{e}") from e
+    return received, digest.hexdigest()
+
+
+def _download_attempts(info: dict, expected: str) -> list[tuple[str, str]]:
+    """主源在前；备用源必须同版本同包名且 SHA 一致，否则不参与重试。"""
+    asset = info.get("asset") or {}
+    name = str(asset.get("name") or "")
+    primary = str(asset.get("url") or "")
+    if not primary.startswith("https://"):
+        raise UpdateError("升级包下载地址无效")
+    attempts = [(primary, str(info.get("source") or ""))]
+    for alt in info.get("alternates") or []:
+        alt_asset = alt.get("asset") or {}
+        alt_url = str(alt_asset.get("url") or "")
+        if (str(alt.get("sha256") or "").lower() == expected
+                and str(alt_asset.get("name") or "") == name
+                and alt_url.startswith("https://")):
+            attempts.append((alt_url, str(alt.get("source") or "")))
+    return attempts
+
+
+def _download_worker(info: dict, target: Path) -> None:
+    """后台下载并校验；主源失败时改用备用源重试一次，最终失败清理半成品。"""
+    asset = info["asset"]
+    expected = str(info.get("sha256") or "").lower()
+    part = target.with_name(target.name + ".part")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        attempts = _download_attempts(info, expected)
+    except UpdateError as e:
+        _set_job(state="error", message="", error=str(e))
+        return
+
+    errors: list[str] = []
+    for index, (url, source) in enumerate(attempts):
+        label = SOURCE_LABELS.get(source, "")
+        if index == 0:
+            _set_job(message=f"正在从 {label} 下载升级包" if label else "正在下载升级包")
+        else:
+            _set_job(message=f"正在从 {label} 重试下载" if label else "正在从备用源重试下载")
+        try:
+            received, digest = _download_once(url, int(asset.get("size") or 0), part)
+        except UpdateError as e:
+            errors.append(str(e))
+            _cleanup(part)
+            continue
+        except Exception as e:
+            errors.append(f"下载失败：{e}")
+            _cleanup(part)
+            continue
         _set_job(state="verifying", progress=100, message="正在校验升级包")
-        if digest.hexdigest() != expected:
-            raise UpdateError("升级包 SHA256 校验失败，已删除，请重试或到发布页手动下载")
+        if digest != expected:
+            errors.append("升级包 SHA256 校验失败，已删除，请重试或到发布页手动下载")
+            _cleanup(part)
+            continue
         os.replace(part, target)
         _set_job(state="ready", progress=100, received=received, total=received,
                  message="升级包已下载并通过校验", error="")
-    except UpdateError as e:
-        _cleanup(part)
-        _set_job(state="error", message="", error=str(e))
-    except Exception as e:
-        _cleanup(part)
-        _set_job(state="error", message="", error=f"下载失败：{e}")
+        return
+
+    _cleanup(part)
+    _set_job(state="error", message="",
+             error=errors[-1] if errors else "下载失败，请重试或到发布页手动下载")
 
 
 def _cleanup(path: Path) -> None:

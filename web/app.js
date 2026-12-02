@@ -2729,6 +2729,9 @@ function fillSettings() {
   }
   $('#setPoll').value = s.offline_poll_sec || 45;
   $('#setIdle').value = s.idle_stop_minutes ?? 0;
+  const srcSel = $('#setUpdateSource');
+  const srcVal = ['auto', 'github', 'gitee'].includes(s.update_source) ? s.update_source : 'auto';
+  srcSel.value = srcVal;
   $('#swVideoEnabled').checked = !!s.video_enabled;
   const qnSel = $('#setVideoQn');
   const qnVal = String(s.video_qn ?? 10000);
@@ -2765,7 +2768,7 @@ function setSettingsDirty(v) {
 const SETTINGS_FIELDS = ['#setSess', '#setSalt', '#setDataDir', '#setLogDir',
   '#swAutoReport', '#setReportDir', '#setReportHook',
   '#swSc', '#swGifts', '#swEmoticon', '#swModeration', '#swAnon', '#swSanitize', '#swAutoStart',
-  '#swAutostart', '#setPoll', '#setIdle',
+  '#swAutostart', '#setPoll', '#setIdle', '#setUpdateSource',
   '#swVideoEnabled', '#setVideoQn', '#setVideoMinFree', '#setVideoDir',
   '#swLlmAuto', '#setLlmBase', '#setLlmKey', '#setLlmModel'];
 SETTINGS_FIELDS.forEach((sel) => {
@@ -2798,6 +2801,7 @@ function collectSettingsPatch() {
     autostart: $('#swAutostart').checked,
     offline_poll_sec: Number($('#setPoll').value) || 45,
     idle_stop_minutes: Number($('#setIdle').value) || 0,
+    update_source: $('#setUpdateSource').value || 'auto',
     video_enabled: $('#swVideoEnabled').checked,
     video_qn: Number($('#setVideoQn').value) || 10000,
     video_min_free_gb: Number($('#setVideoMinFree').value) || 5,
@@ -2956,6 +2960,8 @@ function renderUpdate(st) {
 
   $('#updCurrent').textContent = 'v' + st.current;
   $('#updLatest').textContent = latest ? 'v' + latest.version : '—';
+  const srcLabel = { github: 'GitHub', gitee: 'Gitee' }[st.active_source] || '—';
+  $('#updSource').textContent = st.source === 'auto' ? `${srcLabel}（自动）` : srcLabel;
   $('#updCheckedAt').textContent = updCheckedText(st.last_check_at);
 
   $('#btnCheckUpdate').disabled = !!st.checking || busy;

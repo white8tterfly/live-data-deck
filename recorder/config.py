@@ -45,6 +45,8 @@ _STR_FIELDS = ("anon_salt", "data_dir", "records_subdir", "weak_subdir",
 _HOOK_STR_FIELDS = ("report_hook_cmd",)
 # AI 配置字符串字段单独成组：不参与目录名校验，仅做存取
 _LLM_STR_FIELDS = ("llm_base_url", "llm_api_key", "llm_model", "llm_mode")
+# 更新源只做枚举校验，不参与目录名净化
+_SOURCE_STR_FIELDS = ("update_source",)
 
 # 房间级可覆盖项（Target 中同名字段为 None = 跟随全局默认）。
 # 单一配置链：设置页全局开关=新房间默认值，房间管理可逐间覆盖，不另设第二套配置。
@@ -92,6 +94,9 @@ VIDEO_QN_LABELS = {10000: "原画", 400: "蓝光", 250: "超清", 150: "高清",
 # AI 高能解读模式：A=轻量解读规则 Top N；C=5 分钟段粗筛补漏+切片文案
 LLM_MODES = ("A", "C")
 LLM_MODE_LABELS = {"A": "A 轻量解读", "C": "C 深度策划"}
+
+# 在线更新源：auto=GitHub / Gitee 自动测速择优，github / gitee=固定单源
+UPDATE_SOURCE_CHOICES = ("auto", "github", "gitee")
 
 
 def validate_cared_key(key: str) -> str:
@@ -168,6 +173,8 @@ class Settings:
     idle_stop_minutes: int = 0           # 全部关播 N 分钟后自动停止（0=不启用）
     auto_start: bool = True              # 服务启动后自动录制 enabled 房间
     autostart: bool = False              # 登录 Windows 后自动起服务（默认关）
+    # 在线更新源：auto=两端自动测速择优，github / gitee=固定单源
+    update_source: str = "auto"
     # 后处理去重：关心用户名单（全量保留，不去重）
     # key: 纯数字=真实 UID；16 位十六进制=录制文件里的 uid_anon
     cared_users: list[dict] = field(default_factory=list)
@@ -288,7 +295,8 @@ class SettingsStore:
             try:
                 raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
                 for k in (*_BOOL_FIELDS, *_INT_FIELDS, *_STR_FIELDS,
-                          *_HOOK_STR_FIELDS, *_LLM_STR_FIELDS, "sessdata"):
+                          *_HOOK_STR_FIELDS, *_LLM_STR_FIELDS,
+                          *_SOURCE_STR_FIELDS, "sessdata"):
                     if k in raw:
                         kwargs[k] = raw[k]
             except (json.JSONDecodeError, OSError):
@@ -389,6 +397,11 @@ class SettingsStore:
             if m not in LLM_MODES:
                 raise ValueError(f"AI 分析模式无效，可选：{LLM_MODES}")
             s.llm_mode = m
+        if patch.get("update_source") is not None:
+            src = str(patch["update_source"]).strip().lower()
+            if src not in UPDATE_SOURCE_CHOICES:
+                raise ValueError(f"更新源无效，可选：{UPDATE_SOURCE_CHOICES}")
+            s.update_source = src
         if s.llm_base_url and not re.match(r"^https?://", s.llm_base_url):
             raise ValueError("AI 接口地址必须以 http:// 或 https:// 开头")
         # 输出目录合法性：数据目录 + 视频/日志自定义目录（可能指向别的盘，必须可创建/可写）
