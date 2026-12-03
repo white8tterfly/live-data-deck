@@ -6,7 +6,7 @@
 
 [![Standard Readme](https://img.shields.io/badge/readme%20style-standard-brightgreen.svg?style=flat-square)](https://github.com/RichardLitt/standard-readme)
 [![License: MIT](https://img.shields.io/badge/License-MIT-fb7299.svg?style=flat-square)](LICENSE)
-[![Python 3.10+ | Windows x64](https://img.shields.io/badge/Python%203.10%2B-Windows%20x64-3776AB?style=flat-square)](https://www.python.org/)
+[![Python 3.10+ | Windows / Linux](https://img.shields.io/badge/Python%203.10%2B-Windows%20%2F%20Linux-3776AB?style=flat-square)](https://www.python.org/)
 
 **本地运行的多房间 B 站直播数据工具：弹幕录制、SC 与礼物营收、房间观众、单场 PNG 战报、视频直录与 AI 高能解读。**
 
@@ -135,6 +135,61 @@ python run.py
 默认监听 `127.0.0.1:8787`，可用 `--port` / `--host` / `--no-browser` 调整。无界面模式使用 `python -m recorder.cli`。
 
 自行打包 Windows 绿色版需要安装 PyInstaller，执行 `pyinstaller LiveDataDeck.spec --noconfirm --clean`；产物在 `dist/LiveDataDeck/`。组装发布目录时拷入 `packaging/使用说明.txt` 与空的 `config/`、`data/`，**切勿拷入本机的 `config/settings.json`**（含 SESSDATA）。
+
+### 方式三：Linux 服务器部署
+
+服务器不需要桌面环境。托盘、开机自启、自动替换升级这三项 Windows 专属能力会自动降级，其余功能一致。
+
+```bash
+# 以 Debian / Ubuntu 为例，其它发行版替换包名
+sudo apt install python3 python3-venv ffmpeg fonts-noto-cjk
+
+cd /opt && sudo git clone https://github.com/white8tterfly/live-data-deck.git
+sudo chown -R "$USER" live-data-deck && cd live-data-deck
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+
+TZ=Asia/Shanghai python run.py --no-browser
+```
+
+`fonts-noto-cjk` 用于战报 PNG 的中文渲染，缺失时中文会变成方块。程序也会自动识别系统里已装的其它中文字体（文泉驿等），或在「设置 → 战报样式」里手动指定字体文件。
+
+默认只监听 `127.0.0.1:8787`，远程访问推荐 SSH 隧道：
+
+```bash
+ssh -L 8787:127.0.0.1:8787 user@your-server
+```
+
+Web 界面没有登录鉴权，不要把 `--host 0.0.0.0` 直接暴露公网；确需公网访问时，在前面加带身份验证的反向代理。
+
+后台常驻用 systemd（按实际路径与运行用户调整）：
+
+```ini
+# /etc/systemd/system/live-data-deck.service
+[Unit]
+Description=Live Data Deck
+After=network-online.target
+
+[Service]
+Type=simple
+User=livedeck
+WorkingDirectory=/opt/live-data-deck
+Environment=TZ=Asia/Shanghai
+ExecStart=/opt/live-data-deck/.venv/bin/python run.py --no-browser
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now live-data-deck
+sudo journalctl -u live-data-deck -f
+```
+
+升级时 `git pull` 并重装依赖，再 `sudo systemctl restart live-data-deck`。程序目录必须可写，`config/` 与 `data/` 都落在该目录下。
 
 ## 使用
 

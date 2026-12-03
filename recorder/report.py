@@ -10,16 +10,97 @@ from __future__ import annotations
 import io
 import json
 import math
+import os
+import shutil
+import subprocess
+import sys
 import time
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 from .filters import record_user_key
 from .theme import COLOR_KEYS, ReportTheme
 
 MARGIN = 36
-DEFAULT_FONT_REG = "C:/Windows/Fonts/msyh.ttc"
-DEFAULT_FONT_BOLD = "C:/Windows/Fonts/msyhbd.ttc"
+
+# 各平台常见中文字体，按优先级排列。主题里显式填写的路径永远排在这些之前，
+# 这里只兜底「用户没配置字体」的默认场景，避免非 Windows 平台把中文画成方块。
+_PLATFORM_FONTS = {
+    "windows": {
+        False: ("C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf"),
+        True: ("C:/Windows/Fonts/msyhbd.ttc", "C:/Windows/Fonts/simhei.ttf"),
+    },
+    "macos": {
+        False: ("/System/Library/Fonts/PingFang.ttc",
+                "/System/Library/Fonts/STHeiti Light.ttc",
+                "/Library/Fonts/Arial Unicode.ttf"),
+        True: ("/System/Library/Fonts/PingFang.ttc",
+               "/System/Library/Fonts/STHeiti Medium.ttc",
+               "/Library/Fonts/Arial Unicode.ttf"),
+    },
+    "linux": {
+        False: ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+                "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
+                "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+                "/usr/share/fonts/truetype/arphic/uming.ttc"),
+        True: ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+               "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Bold.ttc",
+               "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
+               "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+               "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+               "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
+               "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
+    },
+}
+
+
+def _current_platform() -> str:
+    """当前平台名，仅用于挑选默认中文字体。"""
+    if os.name == "nt":
+        return "windows"
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
+
+
+@lru_cache(maxsize=1)
+def _fontconfig_cjk_files() -> tuple[str, ...]:
+    """用 fontconfig 列出声明支持简体中文的字体文件；命令缺失或失败返回空。
+
+    静态候选只覆盖常见发行版路径，用户把字体装在自定义目录时靠这一步补上。
+    结果进程内缓存，避免每次出图都拉起子进程。
+    """
+    exe = shutil.which("fc-list")
+    if not exe:
+        return ()
+    try:
+        p = subprocess.run([exe, "-f", "%{file}\n", ":lang=zh-cn"],
+                           capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    if p.returncode != 0:
+        return ()
+    files: list[str] = []
+    for line in p.stdout.splitlines():
+        f = line.strip()
+        if f and f not in files:
+            files.append(f)
+    return tuple(files)
+
+
+def _platform_font_paths(bold: bool, platform: str | None = None) -> list[str]:
+    """取平台中文字体候选，去重保序；platform 参数仅供测试指定。"""
+    plat = platform or _current_platform()
+    paths = list(_PLATFORM_FONTS.get(plat, {}).get(bold, ()))
+    if plat == "linux":
+        paths.extend(_fontconfig_cjk_files())
+    return list(dict.fromkeys(paths))
 
 
 def _hex2rgb(h: str) -> tuple[int, int, int]:
@@ -38,27 +119,32 @@ class Palette:
 
 
 class FontResolver:
-    """按主题加载字体：自定义路径优先，失败回退微软雅黑，再退 PIL 内置默认。"""
+    """按主题加载字体：自定义路径优先，其次平台中文字体候选，最后 PIL 内置默认。"""
 
     def __init__(self, th: ReportTheme):
         self._scale = th.font_scale
         self._regular = th.font_regular
         self._bold = th.font_bold
+        self._fallbacks = {
+            False: _platform_font_paths(False),
+            True: _platform_font_paths(True),
+        }
+        # 系统只有常规字体时照样能画粗体：笔画细一点无妨，掉到无中文字形的内置字体才是问题
+        self._fallbacks[True] += [p for p in self._fallbacks[False]
+                                  if p not in self._fallbacks[True]]
         self._cache: dict = {}
 
     def get(self, size: int, bold: bool = False):
-        """取字体；实际字号 = 档位 × 主题缩放，缓存按 (字体路径, 像素字号) 区分。"""
+        """取字体；实际字号 = 档位 × 主题缩放，缓存按主题路径、粗体与像素字号区分。"""
         from PIL import ImageFont
         # 字号档位在加载时整体缩放，缓存按实际像素字号区分
         size = max(1, int(round(size * self._scale)))
         want = self._bold if bold else self._regular
-        fallback = DEFAULT_FONT_BOLD if bold else DEFAULT_FONT_REG
-        key = (want or fallback, size)
+        key = (want or "", bold, size)
         if key not in self._cache:
             font = None
-            for p in (want, fallback):
-                if not p:
-                    continue
+            candidates = ([want] if want else []) + self._fallbacks[bold]
+            for p in candidates:
                 try:
                     font = ImageFont.truetype(p, size)
                     break
