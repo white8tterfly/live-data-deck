@@ -1992,8 +1992,8 @@ async function loadVideos() {
     : '';
   const ff = data.ffmpeg;
   $('#videoFfmpegPill').innerHTML = ff
-    ? `<span class="tag ok">ffmpeg ${fmt.esc(ff.version || '已就绪')}</span>`
-    : '<span class="tag" title="秒切功能需要 ffmpeg">未检测到 ffmpeg（仍可复制跳转命令）</span>';
+    ? '<span class="tag ok" title="可以在页面内直接保存片段与弹幕版视频">视频处理组件就绪</span>'
+    : '<span class="tag" title="无法在页面内保存片段；安装 ffmpeg 并加入 PATH 后刷新可恢复">缺少视频处理组件</span>';
   const ss = data.sessions || [];
   $('#videosEmpty').hidden = ss.length > 0;
   $('#videosTable').innerHTML = ss.map(videoRow).join('');
@@ -2294,17 +2294,25 @@ function aiPickBlock(p) {
   </div>`;
 }
 
-/* 秒切按钮 + 结果占位；无 ffmpeg 或缺少分段信息时返回空串 */
+/* 秒切按钮 + 结果占位；无 ffmpeg 或缺少分段信息时返回空串。
+   两个主操作只讲用途：保存原片（无弹幕）/ 保存弹幕版；高级命令收进折叠区 */
 function aiCutButton(p, seek, cutId, resId, label) {
   const ff = hlCur.data.ffmpeg && hlCur.data.ffmpeg.available;
   if (!ff || !seek || !seek.part) return '';
   const ss = Math.max(0, Number((seek.start_sec - (p ? p.pad_before : 0)).toFixed(1)));
   const to = Number((seek.end_sec + (p ? p.pad_after : 0)).toFixed(1));
+  const subId = `${resId}Sub`;
   return `<button class="btn btn-sm btn-primary" data-cut="${cutId}"
       data-resid="${resId}"
       data-vup="${fmt.esc(hlCur.vup)}" data-session="${fmt.esc(hlCur.session)}"
-      data-part="${fmt.esc(seek.part)}" data-ss="${ss}" data-to="${to}">${label}</button>
-    <span class="hl-cut-result" id="${resId}"></span>`;
+      data-part="${fmt.esc(seek.part)}" data-ss="${ss}" data-to="${to}"
+      title="直接保存这段视频，原画质、不带弹幕，几秒完成">${label}</button>
+    <button class="btn btn-sm" data-cutsub="${cutId}" data-resid="${subId}"
+      data-vup="${fmt.esc(hlCur.vup)}" data-session="${fmt.esc(hlCur.session)}"
+      data-part="${fmt.esc(seek.part)}" data-ss="${ss}" data-to="${to}"
+      title="把本场弹幕烧进画面，生成可直接分享的视频；需要转码，比上面稍慢">保存弹幕版</button>
+    <span class="hl-cut-result" id="${resId}"></span>
+    <span class="hl-cut-result" id="${subId}"></span>`;
 }
 
 /* AI 解读结果汇总框（整场总结 + 高能点排行） */
@@ -2313,6 +2321,13 @@ function aiSummaryBox() {
   if (!ai) return '';
   const when = ai.ts
     ? new Date(ai.ts * 1000).toLocaleString('zh-CN', { hour12: false }) : '';
+  const u = ai.usage || {};
+  const totalTok = Number(u.total_tokens || 0);
+  const usageTip = `输入 ${fmt.n(u.prompt_tokens || 0)} · 输出 ${fmt.n(u.completion_tokens || 0)}`
+    + (u.calls > 1 ? ` · ${u.calls} 次请求` : '');
+  const usage = totalTok > 0
+    ? ` · <span class="ai-usage" title="${usageTip}">Token ${fmt.n(totalTok)}</span>`
+    : '';
   const rank = (ai.picks || []).map((p, i) =>
     `<li><b>${i + 1}. ${fmt.esc(p.title)}</b>`
     + `<span class="muted">${fmtClock(p.start_ts)} · ${fmt.esc(p.category || '')}`
@@ -2321,7 +2336,7 @@ function aiSummaryBox() {
     <div class="ai-box-head">
       <b>🤖 AI 解读结果</b>
       <span class="hl-tag ai">${ai.mode === 'C' ? 'C 深度策划' : 'A 轻量解读'}</span>
-      <span class="muted">${fmt.esc(ai.model || '')} · ${when}</span>
+      <span class="muted">${fmt.esc(ai.model || '')} · ${when}${usage}</span>
       <button class="btn btn-sm" id="hlAiRerun" type="button">重新分析（会再次计费）</button>
     </div>
     <div class="ai-summary">整场总结：${fmt.esc(ai.summary || '')}</div>
@@ -2358,11 +2373,16 @@ function aiExtraCards() {
       ${phrases ? `<div class="hl-phrases">${phrases}</div>` : ''}
       ${samples ? `<details class="hl-samples"><summary>代表弹幕（${w.samples.length}）</summary>${samples}</details>` : ''}
       <div class="hl-actions">
-        <button class="btn btn-sm" data-cmd="${encodeURIComponent(cmds.vlc || '')}">复制 VLC 跳转</button>
-        <button class="btn btn-sm" data-cmd="${encodeURIComponent(cmds.ffplay || '')}">复制 ffplay 跳转</button>
         ${aiCutButton(pick, seek, `x${j}`, `hlCutx${j}`,
-          pick ? '按 AI 建议切点秒切' : 'ffmpeg 秒切这 5 分钟')}
+          pick ? '保存 AI 建议片段' : '保存这 5 分钟')}
       </div>
+      <details class="hl-cmdbox"><summary>高级：本机播放器跳转</summary>
+        <div class="hl-actions">
+          <button class="btn btn-sm" data-cmd="${encodeURIComponent(cmds.vlc || '')}">复制 VLC 命令</button>
+          <button class="btn btn-sm" data-cmd="${encodeURIComponent(cmds.ffplay || '')}">复制 ffplay 命令</button>
+        </div>
+        <div class="hint">已安装对应播放器时，复制后在本机终端粘贴执行，即可从该时刻开始播放。</div>
+      </details>
     </div>`;
   }).join('');
   return `<div class="panel-title" style="font-size:14px;margin:14px 0 8px">
@@ -2438,16 +2458,26 @@ async function onEcgSeek(point) {
     box.innerHTML = `<div class="ecg-seek-box">
       <div class="ecg-seek-line"><b>已定位 ${fmtClock(point.ts)}</b>
         <span class="muted">${r.part ? fmt.esc(r.part) + ' · ' : ''}片段 ${s}–${e} 秒
-          ${ff ? ' · 可无损秒切' : ' · 无 ffmpeg，复制命令跳转'}</span></div>
-      <div class="hl-actions">
-        <button class="btn btn-sm" data-cmd="${encodeURIComponent(cmds.vlc || '')}">复制 VLC 跳转</button>
-        <button class="btn btn-sm" data-cmd="${encodeURIComponent(cmds.ffplay || '')}">复制 ffplay 跳转</button>
-        ${ff && r.part ? `<button class="btn btn-sm btn-primary" data-cut="ecg" data-resid="hlEcgCut"
+          ${ff ? '' : ' · 当前环境无法在页面内保存片段'}</span></div>
+      ${ff && r.part ? `<div class="hl-actions">
+          <button class="btn btn-sm btn-primary" data-cut="ecg" data-resid="hlEcgCut"
             data-vup="${fmt.esc(hlCur.vup)}" data-session="${fmt.esc(hlCur.session)}"
-            data-part="${fmt.esc(r.part)}" data-ss="${r.start_sec}" data-to="${r.end_sec}">
-            ffmpeg 无损秒切这 60 秒</button>
-          <span class="hl-cut-result" id="hlEcgCut"></span>` : ''}
-      </div>
+            data-part="${fmt.esc(r.part)}" data-ss="${r.start_sec}" data-to="${r.end_sec}"
+            title="直接保存这 60 秒，原画质、不带弹幕">保存这 60 秒</button>
+          <button class="btn btn-sm" data-cutsub="ecg" data-resid="hlEcgCutSub"
+            data-vup="${fmt.esc(hlCur.vup)}" data-session="${fmt.esc(hlCur.session)}"
+            data-part="${fmt.esc(r.part)}" data-ss="${r.start_sec}" data-to="${r.end_sec}"
+            title="把本场弹幕烧进画面，生成可直接分享的视频">保存弹幕版（60 秒）</button>
+          <span class="hl-cut-result" id="hlEcgCut"></span>
+          <span class="hl-cut-result" id="hlEcgCutSub"></span>
+        </div>` : ''}
+      <details class="hl-cmdbox"><summary>高级：本机播放器跳转</summary>
+        <div class="hl-actions">
+          <button class="btn btn-sm" data-cmd="${encodeURIComponent(cmds.vlc || '')}">复制 VLC 命令</button>
+          <button class="btn btn-sm" data-cmd="${encodeURIComponent(cmds.ffplay || '')}">复制 ffplay 命令</button>
+        </div>
+        <div class="hint">已安装对应播放器时，复制后在本机终端粘贴执行，即可从该时刻开始播放。</div>
+      </details>
     </div>`;
   } catch (err) {
     box.innerHTML = `<div class="muted">定位失败：${fmt.esc(err.message)}</div>`;
@@ -2467,7 +2497,7 @@ function renderHighlights() {
       <div class="dedup-stat"><b>${fmt.n(t.max_dm_per_window)}</b>单窗峰值弹幕</div>
       <div class="dedup-stat"><b>${d.window_sec}s</b>窗口 / Top ${(d.windows || []).length}</div>
     </div>
-    ${ff ? '' : '<div class="warn-box" style="margin:8px 0">未检测到 ffmpeg：无法在页面内「秒切」，但仍可复制 VLC/ffplay 跳转命令，或自行安装 ffmpeg 并加入 PATH 后刷新。</div>'}
+    ${ff ? '' : '<div class="warn-box" style="margin:8px 0">当前环境缺少视频处理组件：页面内暂时无法保存片段。安装 ffmpeg 并加入 PATH 后刷新即可恢复；本机播放器跳转命令仍可使用。</div>'}
     ${d.jsonl_exists ? '' : '<div class="warn-box" style="margin:8px 0">未找到同日弹幕 jsonl，高能检测无数据可用（视频本身不受影响）。</div>'}
     ${d.note ? `<div class="muted">${fmt.esc(d.note)}</div>` : ''}
     ${aiSummaryBox()}
@@ -2483,7 +2513,7 @@ function renderHighlights() {
       `<div class="ps-line"><span class="ps-time">${fmt.hm(s.ts)}</span>`
       + `<b>${fmt.esc(s.uname || '匿名')}：</b>${fmt.esc(s.text)}</div>`).join('');
     const tags = w.tags.map((x) => `<span class="hl-tag">${fmt.esc(x)}</span>`).join('');
-    const cutLabel = seek.cross_part ? '秒切（本段部分，窗口跨分段）' : 'ffmpeg 无损秒切这段';
+    const cutLabel = seek.cross_part ? '保存这段视频（仅本分段部分）' : '保存这段视频';
     return `<div class="hl-card">
       <div class="hl-head">
         <span class="hl-rank">#${i + 1}</span>
@@ -2500,21 +2530,29 @@ function renderHighlights() {
       ${phrases ? `<div class="hl-phrases">${phrases}</div>` : ''}
       ${samples ? `<details class="hl-samples"><summary>代表弹幕（${w.samples.length}）</summary>${samples}</details>` : ''}
       <div class="hl-actions">
-        <button class="btn btn-sm" data-cmd="${encodeURIComponent(cmds.vlc || '')}">复制 VLC 跳转</button>
-        <button class="btn btn-sm" data-cmd="${encodeURIComponent(cmds.ffplay || '')}">复制 ffplay 跳转</button>
         ${ff && seek.part
-          ? `<button class="btn btn-sm" data-cut="${i}"
+          ? `<button class="btn btn-sm btn-primary" data-cut="${i}"
               data-vup="${fmt.esc(hlCur.vup)}" data-session="${fmt.esc(hlCur.session)}"
-              data-part="${fmt.esc(seek.part)}" data-ss="${seek.start_sec}" data-to="${seek.end_sec}">
+              data-part="${fmt.esc(seek.part)}" data-ss="${seek.start_sec}" data-to="${seek.end_sec}"
+              title="直接保存这段视频，原画质、不带弹幕，几秒完成">
               ${cutLabel}</button>
-            <span class="hl-cut-result" id="hlCut${i}"></span>`
+            <button class="btn btn-sm" data-cutsub="${i}" data-resid="hlSub${i}"
+              data-vup="${fmt.esc(hlCur.vup)}" data-session="${fmt.esc(hlCur.session)}"
+              data-part="${fmt.esc(seek.part)}" data-ss="${seek.start_sec}" data-to="${seek.end_sec}"
+              title="把本场弹幕烧进画面，生成可直接分享的视频；需要转码，比上面稍慢">保存弹幕版</button>
+            <span class="hl-cut-result" id="hlCut${i}"></span>
+            <span class="hl-cut-result" id="hlSub${i}"></span>`
           : ''}
-        ${aiCutButton(pick, seek, i, `hlAiCut${i}`, '🤖 按 AI 建议切点秒切')}
+        ${pick ? aiCutButton(pick, seek, i, `hlAiCut${i}`, '保存 AI 建议片段') : ''}
       </div>
-      <details class="hl-cmdbox"><summary>命令行详情</summary>
-        <label>VLC（本机终端执行）<input class="input mono" readonly value="${fmt.esc(cmds.vlc || '')}"></label>
-        <label>ffplay<input class="input mono" readonly value="${fmt.esc(cmds.ffplay || '')}"></label>
-        ${cmds.ffmpeg_copy ? `<label>ffmpeg 手动秒切<input class="input mono" readonly value="${fmt.esc(cmds.ffmpeg_copy)}"></label>` : ''}
+      <details class="hl-cmdbox"><summary>高级：本机播放器跳转 / 手动命令</summary>
+        <div class="hl-actions">
+          <button class="btn btn-sm" data-cmd="${encodeURIComponent(cmds.vlc || '')}">复制 VLC 命令</button>
+          <button class="btn btn-sm" data-cmd="${encodeURIComponent(cmds.ffplay || '')}">复制 ffplay 命令</button>
+        </div>
+        <label>VLC 命令<input class="input mono" readonly value="${fmt.esc(cmds.vlc || '')}"></label>
+        <label>ffplay 命令<input class="input mono" readonly value="${fmt.esc(cmds.ffplay || '')}"></label>
+        ${cmds.ffmpeg_copy ? `<label>手动保存命令<input class="input mono" readonly value="${fmt.esc(cmds.ffmpeg_copy)}"></label>` : ''}
         <div class="hint">${fmt.esc(cmds.tip || '')}</div>
       </details>
     </div>`;
@@ -2567,20 +2605,49 @@ $('#hlBody').addEventListener('click', async (e) => {
   }
   const copyBtn = e.target.closest('[data-cmd]');
   const cutBtn = e.target.closest('[data-cut]');
+  const subBtn = e.target.closest('[data-cutsub]');
   if (copyBtn) {
     const cmd = decodeURIComponent(copyBtn.dataset.cmd || '');
     if (!cmd) return toast('命令不可用', 'warn');
     try {
       await navigator.clipboard.writeText(cmd);
-      toast('命令已复制，在本机 PowerShell 中粘贴执行即可跳转到高能时刻', 'ok', 3600);
-    } catch (_) { toast('复制失败，请手动展开命令行详情复制', 'warn'); }
+      toast('跳转命令已复制，在本机终端粘贴执行即可从该时刻开始播放', 'ok', 3600);
+    } catch (_) { toast('复制失败，请展开「高级」后手动复制', 'warn'); }
+    return;
+  }
+  if (subBtn) {
+    const box = $('#' + (subBtn.dataset.resid || 'hlSub' + subBtn.dataset.cutsub));
+    subBtn.disabled = true;
+    const old = subBtn.textContent;
+    subBtn.textContent = '正在生成…';
+    box.textContent = '';
+    try {
+      const r = await api('/api/videos/cut-sub', {
+        method: 'POST',
+        body: {
+          vup: subBtn.dataset.vup,
+          session: subBtn.dataset.session,
+          part: subBtn.dataset.part,
+          start_sec: Number(subBtn.dataset.ss),
+          end_sec: Number(subBtn.dataset.to),
+        },
+      });
+      box.innerHTML = `✅ 已保存弹幕版：<a href="${videoDl(subBtn.dataset.vup, r.file)}" target="_blank">${fmt.esc(r.file)}</a>（${fmt.size(r.size)}，画面自带弹幕）`;
+      toast('弹幕版已保存', 'ok');
+      loadVideos();
+    } catch (err) {
+      box.textContent = '❌ ' + err.message;
+    } finally {
+      subBtn.disabled = false;
+      subBtn.textContent = old;
+    }
     return;
   }
   if (cutBtn) {
     const box = $('#' + (cutBtn.dataset.resid || 'hlCut' + cutBtn.dataset.cut));
     cutBtn.disabled = true;
     const old = cutBtn.textContent;
-    cutBtn.textContent = '秒切中…';
+    cutBtn.textContent = '保存中…';
     box.textContent = '';
     try {
       const r = await api('/api/videos/cut', {
@@ -2593,8 +2660,10 @@ $('#hlBody').addEventListener('click', async (e) => {
           end_sec: Number(cutBtn.dataset.to),
         },
       });
-      box.innerHTML = `✅ 已生成 <a href="${videoDl(cutBtn.dataset.vup, r.file)}" target="_blank">${fmt.esc(r.file)}</a>（${fmt.size(r.size)}，流拷贝无损）`;
-      toast('秒切完成', 'ok');
+      box.innerHTML = `✅ 已保存：<a href="${videoDl(cutBtn.dataset.vup, r.file)}" target="_blank">${fmt.esc(r.file)}</a>（${fmt.size(r.size)}，原画质 · 无弹幕）`;
+      cutBtn.disabled = false;
+      cutBtn.textContent = old;
+      toast('片段已保存', 'ok');
       loadVideos();
     } catch (err) {
       box.textContent = '❌ ' + err.message;
@@ -2670,7 +2739,7 @@ const SETTINGS_TAB_HINT = {
   ai: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
   cared: '关心名单即时保存，与上方的统一保存无关',
   theme: '自动战报随页面底部统一保存；战报样式在本页独立保存，与统一保存无关',
-  about: '更新检查只访问 GitHub 公开的版本信息；升级包必须通过 SHA256 校验才会安装',
+  about: '更新检查只访问 GitHub / Gitee 公开的版本信息；升级包必须通过 SHA256 校验才会安装',
 };
 /* 弹幕样式实时预览的运行状态（var 声明避免本 IIFE 执行时的 TDZ 问题） */
 var dsTimer = null, dsLanes = [], dsLanesN = 0, dsBoxW = 0, dsBoxH = 0;
@@ -2840,7 +2909,7 @@ $('#btnDiscardSettings').addEventListener('click', () => {
 });
 
 /* 在线更新：状态展示、检查、下载进度与升级确认。
-   服务端只返回缓存结果与任务状态，真正访问 GitHub 的动作都在「检查」接口里。 */
+   服务端只返回缓存结果与任务状态，真正访问 GitHub / Gitee 的动作都在「检查」接口里。 */
 
 function updCheckedText(ts) {
   if (!ts) return '尚未检查';

@@ -129,7 +129,7 @@
         + '<li><b>柱状图</b>里每根柱是一个窗口的弹幕密度，金色柱含 SC，<span class="tour-kw">红色描边</span>的是入选的高能窗口。</li>'
         + '<li>下面每张卡是一个候选切片段：<span class="tour-chip"># 排名</span>、开播时刻、<span class="tour-chip">得分</span>、标签（如 SC 连击），右侧小字是该窗口的弹幕 / SC / 人气与所在分段。</li>'
         + '<li><span class="tour-chip">高频短语</span>是该窗口里重复最多的弹幕；点<span class="tour-chip">代表弹幕</span>可展开具体几条。</li>'
-        + '<li>操作区能<span class="tour-chip">复制 VLC / ffplay 跳转</span>命令、<b>ffmpeg 无损秒切这段</b>，或按 AI 建议切点秒切；展开<span class="tour-chip">命令行详情</span>可手动执行。</li>'
+        + '<li>操作区可直接<b>保存这段视频</b>（原画质、无弹幕）或<b>保存弹幕版</b>（弹幕烧进画面，适合直接分享）；想在自己的播放器里看，展开<span class="tour-chip">高级</span>复制跳转命令。</li>'
         + '<li>底部<span class="tour-chip">相关文件</span>列出该窗口所在分段，可直接下载。</li>'
         + '</ol>' },
     { view: 'files', filesTab: 'videos', keepHl: true,

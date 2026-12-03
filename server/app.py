@@ -1343,41 +1343,118 @@ def create_app() -> FastAPI:
         job = _export_jobs.get(f"{vup}/{session}")
         return job if job else {"status": "none"}
 
-    @app.post("/api/videos/cut")
-    async def video_cut(body: VideoCutIn):
-        """从某个分段切出一段（最长 900s）另存为 clip；起止非法/分段不属本场 400，
-        路径越界 403，源文件缺失 404，切片失败 400。"""
-        d, _mf, meta = _load_session_meta(body.vup, body.session)
+    def _resolve_cut(body: VideoCutIn):
+        """切片请求的公共校验：定位场次、区间、分段归属与源文件。
+
+        返回（场次目录, meta 文件, meta, 源分段路径, 实际时长秒），时长上限 900s。
+        起止非法 / 分段不属本场 400，路径越界 403，源文件缺失 404。
+        """
+        d, mf, meta = _load_session_meta(body.vup, body.session)
         if body.end_sec <= body.start_sec:
             raise HTTPException(status_code=400,
                                 detail="结束秒数必须大于起始秒数")
         seg_names = {str(s.get("file")) for s in meta.get("segments", [])
                      if not s.get("discarded")}
         # 进行中的当前分段尚未写入 meta，允许对其切片
-        live_part = ""
         for rt0 in mgr().runtimes.values():
-            if (rt0.video_active
-                    and rt0.video_session == body.session):
-                live_part = rt0.video_file or ""
-                seg_names.add(live_part)
+            if rt0.video_active and rt0.video_session == body.session:
+                seg_names.add(rt0.video_file or "")
         if body.part not in seg_names:
             raise HTTPException(status_code=400,
                                 detail="该分段不属于此场次或已被丢弃")
         src = (d / body.part).resolve()
-        d_resolved = d.resolve()
         try:
-            src.relative_to(d_resolved)
+            src.relative_to(d.resolve())
         except ValueError:
             raise HTTPException(status_code=403, detail="非法路径")
         if not src.is_file():
             raise HTTPException(status_code=404, detail="分段文件不存在")
-        duration = min(body.end_sec - body.start_sec, 900)
+        return d, mf, meta, src, min(body.end_sec - body.start_sec, 900)
+
+    @app.post("/api/videos/cut")
+    async def video_cut(body: VideoCutIn):
+        """从某个分段切出一段（最长 900s）另存为 clip；校验失败见 _resolve_cut，
+        切片失败 400。"""
+        d, _mf, _meta, src, duration = _resolve_cut(body)
         dst = d / f"{body.session}.clip_{int(body.start_sec)}.flv"
         try:
             r = await asyncio.to_thread(
                 media_mod.cut_clip, src, dst, body.start_sec, duration)
         except (RuntimeError, FileNotFoundError, OSError) as e:
             raise HTTPException(status_code=400, detail=str(e))
+        return {"ok": True, **r}
+
+    @app.post("/api/videos/cut-sub")
+    async def video_cut_sub(body: VideoCutIn):
+        """带弹幕切片：把指定区间重编码为 MP4，并把本场 ASS 弹幕烧进画面。
+
+        与无损秒切共用区间校验；字幕先按「分段相对场次偏移 + 片段在分段内起点」
+        平移，再用输入定位（-ss/-t）只烧所选区间，避免多分段场次整体错位。
+        原 FLV 与 ASS 不改动；产物 <场次>.clip_<起点>.danmaku.mp4。
+        """
+        d, mf, meta, src, duration = _resolve_cut(body)
+        ff = media_mod.find_ffmpeg()
+        if not ff:
+            raise HTTPException(
+                status_code=400,
+                detail="未检测到 ffmpeg：请安装 ffmpeg 并加入 PATH 后重试")
+        ass_path = _session_ass_path(d, meta)
+        if not ass_path:
+            jsonl = (mgr().settings.records_dir / body.vup
+                     / str(meta.get("jsonl") or ""))
+
+            def _gen() -> str | None:
+                name = vr_mod.generate_ass(jsonl, d / f"{body.session}.ass", meta)
+                if name:
+                    meta["ass"] = name
+                    vr_mod.write_meta(meta, mf)
+                return name
+
+            try:
+                name = await asyncio.to_thread(_gen)
+            except OSError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+            if not name:
+                raise HTTPException(
+                    status_code=400,
+                    detail="本场没有可生成弹幕字幕的数据（弹幕 jsonl 缺失或无弹幕）")
+            ass_path = d / f"{body.session}.ass"
+        # 字幕时间轴从场次开始计，片段可能位于第 N 段且不在段首
+        t0 = float(meta.get("start_ts") or 0)
+        part_start = None
+        for s in meta.get("segments", []):
+            if (not s.get("discarded")
+                    and str(s.get("file")) == body.part
+                    and s.get("start_ts")):
+                part_start = float(s["start_ts"])
+                break
+        offset = (max(0.0, part_start - t0) if part_start else 0.0) \
+            + max(0.0, body.start_sec)
+        dst = d / f"{body.session}.clip_{int(body.start_sec)}.danmaku.mp4"
+        tmp_ass: Path | None = None
+        try:
+            use_ass = ass_path
+            if offset > 0:
+                tmp_ass = Path(tempfile.gettempdir()) / (
+                    f"ldd_clip_{body.session}_{src.stem}_"
+                    f"{int(body.start_sec)}.ass")
+                media_mod.shift_ass(ass_path, tmp_ass, offset)
+                use_ass = tmp_ass
+            r = await asyncio.to_thread(
+                media_mod.burn_subtitle, ff, src, use_ass, dst, duration, None,
+                body.start_sec, duration)
+        except (RuntimeError, FileNotFoundError, OSError) as e:
+            try:
+                dst.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise HTTPException(status_code=400, detail=str(e))
+        finally:
+            if tmp_ass:
+                try:
+                    tmp_ass.unlink(missing_ok=True)
+                except OSError:
+                    pass
         return {"ok": True, **r}
 
     @app.post("/api/videos/regenerate-ass")

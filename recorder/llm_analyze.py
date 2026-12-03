@@ -63,10 +63,12 @@ def _endpoint(base_url: str) -> str:
 
 async def _chat(base_url: str, api_key: str, model: str,
                 messages: list[dict], temperature: float = 0.5,
-                max_tokens: int = 1800) -> str:
+                max_tokens: int = 1800,
+                usage_out: dict | None = None) -> str:
     """发一次非流式 /chat/completions，返回正文字符串。
 
     配置不全抛 LLMConfigError；网络 / 非 200 / 结构或内容异常抛 LLMRuntimeError。
+    usage_out 传入时累计本次调用的 token 用量（供应商未返回则保持原样）。
     """
     if not (base_url.strip() and api_key.strip() and model.strip()):
         raise LLMConfigError("AI 接口未配置完整（地址 / Key / 模型名缺一）")
@@ -97,6 +99,17 @@ async def _chat(base_url: str, api_key: str, model: str,
         raise LLMRuntimeError("AI 返回结构无法解析") from e
     if not isinstance(content, str) or not content.strip():
         raise LLMRuntimeError("AI 返回内容为空")
+    if usage_out is not None:
+        u = data.get("usage")
+        if isinstance(u, dict):
+            for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                try:
+                    v = int(u.get(k) or 0)
+                except (TypeError, ValueError):
+                    v = 0
+                if v:
+                    usage_out[k] = int(usage_out.get(k, 0)) + v
+            usage_out["calls"] = int(usage_out.get("calls", 0)) + 1
     return content
 
 
@@ -185,7 +198,8 @@ def _build_seek(meta: dict, start_ts: float, end_ts: float) -> dict | None:
 # A/C 共用：窗口解读
 
 async def _interpret(settings, meta: dict, windows: list[dict],
-                     mode: str, totals: dict) -> dict:
+                     mode: str, totals: dict,
+                     usage_out: dict | None = None) -> dict:
     """把窗口统计交给模型解读，返回 {summary, picks}。
 
     模型回传的 start 先做 ±30s 吸附到最近窗口，超出即丢弃；每个 pick 的字段
@@ -233,7 +247,8 @@ async def _interpret(settings, meta: dict, windows: list[dict],
         settings.llm_base_url, settings.llm_api_key, settings.llm_model,
         [{"role": "system", "content": SYSTEM_PROMPT},
          {"role": "user", "content": user}],
-        temperature=0.6, max_tokens=2200 if deep else 1600)
+        temperature=0.6, max_tokens=2200 if deep else 1600,
+        usage_out=usage_out)
     data = _parse_json_lenient(raw)
 
     by_start = {}
@@ -365,7 +380,8 @@ def build_chunks(jsonl_path: Path, meta: dict,
 
 
 async def _coarse_screen(settings, meta: dict,
-                         chunks: list[dict]) -> list[dict]:
+                         chunks: list[dict],
+                         usage_out: dict | None = None) -> list[dict]:
     """C 档粗筛：让模型从统计段里挑语义上值得切片的补漏窗口。
 
     模型回传的 start 吸附到最近段，偏差超过半个 chunk 或重复选段即丢弃；
@@ -398,7 +414,7 @@ async def _coarse_screen(settings, meta: dict,
         settings.llm_base_url, settings.llm_api_key, settings.llm_model,
         [{"role": "system", "content": SYSTEM_PROMPT},
          {"role": "user", "content": user}],
-        temperature=0.4, max_tokens=900)
+        temperature=0.4, max_tokens=900, usage_out=usage_out)
     data = _parse_json_lenient(raw)
     chunk_by_ts = {c["ts"]: c for c in chunks}
     picked_ts = set()
@@ -470,16 +486,17 @@ async def analyze_session(*, settings, jsonl_path: Path, meta: dict,
 
     windows = list(rule_result.get("windows") or [])
     extras = []
+    usage: dict = {}
     if mode == "C":
         chunks = await asyncio.to_thread(build_chunks, jsonl_path, meta)
         if chunks:
-            extras = await _coarse_screen(settings, meta, chunks)
+            extras = await _coarse_screen(settings, meta, chunks, usage)
     merged = windows + extras
     if not merged:
         raise LLMRuntimeError("没有可解读的高能窗口（本场弹幕数据不足）")
 
     verdict = await _interpret(settings, meta, merged, mode,
-                               rule_result.get("totals") or {})
+                               rule_result.get("totals") or {}, usage)
     # 模型可能只挑了规则窗口，extra_windows 仍完整返回供前端展示
     out = {
         "_type": "ai_highlights",
@@ -493,6 +510,11 @@ async def analyze_session(*, settings, jsonl_path: Path, meta: dict,
         "picks": verdict["picks"],
         "extra_windows": extras,
     }
+    # 供应商未返回 usage 时不写字段，前端自动隐藏
+    if usage.get("calls"):
+        usage["total_tokens"] = usage.get("total_tokens") or (
+            usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0))
+        out["usage"] = usage
     tmp = ai_path.with_name(ai_path.name + ".tmp")
     tmp.write_text(json.dumps(out, ensure_ascii=False, indent=2),
                    encoding="utf-8")

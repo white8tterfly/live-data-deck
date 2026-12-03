@@ -85,10 +85,10 @@ def player_commands(ffmpeg: dict | None, video_path: Path,
             f'ffmpeg -ss {max(0, int(start_sec))} -i "{p}" '
             f'-t {int(duration_sec)} -c copy "clip_{int(start_sec)}.flv"'
         ) if ffmpeg else None,
-        "tip": ("VLC/ffplay 需已安装并加入 PATH；在本机终端（PowerShell）中粘贴执行。"
-                "本场已生成弹幕字幕，命令已附带字幕参数。"
+        "tip": ("已安装 VLC 或 ffplay 时，复制后在本机终端粘贴执行即可从该时刻开始播放；"
+                "本场字幕会自动加载。"
                 if ass_path else
-                "VLC/ffplay 需已安装并加入 PATH；在本机终端（PowerShell）中粘贴执行。"),
+                "已安装 VLC 或 ffplay 时，复制后在本机终端粘贴执行即可从该时刻开始播放。"),
     }
 
 
@@ -214,17 +214,26 @@ def probe_duration(ffmpeg: dict, path: Path) -> float | None:
 
 def burn_subtitle(ffmpeg: dict, src: Path, ass_path: Path, dst: Path,
                   duration_hint: float | None = None,
-                  progress_cb=None) -> dict:
+                  progress_cb=None, start_sec: float | None = None,
+                  duration_sec: float | None = None) -> dict:
     """ffmpeg 把 ASS 弹幕字幕烧录进视频，输出 MP4（H.264 重编码、音频流拷贝）。
 
     -vf ass 滤镜路径按 filtergraph 规则转义；-progress pipe:1 流式输出进度，
     duration_hint 已知时回调 progress_cb(0~100)。失败抛 RuntimeError（带 stderr 尾部）。
+    start_sec / duration_sec 给出时只处理源视频中的这一段：-ss 前置输入定位，
+    重编码后时间戳从 0 起算，配合已平移的字幕即可对齐片段。
     """
     vf = f"ass='{_filter_path(ass_path)}'"
     cmd = [
         ffmpeg["path"], "-y", "-hide_banner", "-loglevel", "error",
         "-progress", "pipe:1", "-nostats",
-        "-i", str(src),
+    ]
+    if start_sec is not None:
+        cmd += ["-ss", f"{max(0.0, start_sec):.3f}"]
+    cmd += ["-i", str(src)]
+    if duration_sec is not None:
+        cmd += ["-t", f"{max(0.1, duration_sec):.3f}"]
+    cmd += [
         "-vf", vf,
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
         "-pix_fmt", "yuv420p",
