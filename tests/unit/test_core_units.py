@@ -11,6 +11,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from recorder import filters
+from recorder import analysis as ana
 from recorder import highlights as hl
 from recorder import report as rpt
 from recorder.config import Target, coerce_room_overrides, validate_cared_key
@@ -340,3 +341,59 @@ def test_fetch_all_followed_merges_pages(monkeypatch):
     monkeypatch.setattr(f, "_request_page", bad_page)
     with pytest.raises(f.FollowingError, match="全量抓取失败"):
         f.fetch_all_followed("FAKE", max_workers=2)
+
+
+# 粉丝牌等级分布
+
+def _medal_jsonl(path):
+    rows = [{"_type": "session_header", "vup": "甲", "room_id": 1}]
+    for i, lv in enumerate((3, 12, 12, 25, 33, 40, 60)):
+        rows.append({"_type": "danmaku", "text": f"弹幕{i}",
+                     "uid_anon": f"u{i % 3}", "uname_anon": f"用户{i % 3}",
+                     "ts": T0 + i, "medal": {"name": "观众团", "level": lv}})
+    rows.append({"_type": "danmaku", "text": "无牌", "uid_anon": "u9",
+                 "uname_anon": "路人", "ts": T0 + 10})
+    rows.append({"_type": "danmaku", "text": "坏等级", "uid_anon": "u10",
+                 "uname_anon": "路人二", "ts": T0 + 11,
+                 "medal": {"name": "观众团", "level": None}})
+    _write_jsonl(path, rows)
+
+
+def test_medal_level_label_buckets():
+    """等级按十级一档；Lv.40 起并入末档，非法值返回 None。"""
+    assert ana.medal_level_label(1) == "Lv.1-9"
+    assert ana.medal_level_label(9) == "Lv.1-9"
+    assert ana.medal_level_label(10) == "Lv.10-19"
+    assert ana.medal_level_label(39) == "Lv.30-39"
+    assert ana.medal_level_label(40) == "Lv.40+"
+    assert ana.medal_level_label(60) == "Lv.40+"
+    assert ana.medal_level_label(0) is None
+    assert ana.medal_level_label(-3) is None
+    assert ana.medal_level_label(None) is None
+    assert ana.medal_level_label("x") is None
+
+
+def test_summarize_medal_levels(tmp_path):
+    """战报聚合：分档条数 / 人数、戴牌率，等级缺失只进分子不进档位。"""
+    jl = tmp_path / "live.jsonl"
+    _medal_jsonl(jl)
+    s = rpt.summarize_file(jl)
+    levels = {it["label"]: it for it in s["medal_levels"]}
+    assert [it["label"] for it in s["medal_levels"]] == \
+        ["Lv.1-9", "Lv.10-19", "Lv.20-29", "Lv.30-39", "Lv.40+"]
+    assert [it["messages"] for it in s["medal_levels"]] == [1, 2, 1, 1, 2]
+    assert levels["Lv.10-19"]["users"] == 2
+    assert s["danmaku"] == 9 and s["medal_badged"] == 8
+    assert s["medal_rate"] == round(8 * 100 / 9, 1)
+    assert "top_medals" not in s
+
+
+def test_analyze_medal_levels(tmp_path):
+    """数据分析聚合与战报同口径，并替换掉旧的牌子名排行字段。"""
+    jl = tmp_path / "live.jsonl"
+    _medal_jsonl(jl)
+    d = ana.analyze_files([jl])
+    assert [it["messages"] for it in d["medal_levels"]] == [1, 2, 1, 1, 2]
+    assert d["medal_badged"] == 8
+    assert d["medal_rate"] == round(8 * 100 / 9, 1)
+    assert "top_medals" not in d

@@ -19,6 +19,7 @@ from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 
+from .analysis import MEDAL_LEVEL_LABELS, medal_level_label
 from .filters import record_user_key
 from .theme import COLOR_KEYS, ReportTheme
 
@@ -179,7 +180,9 @@ def summarize_file(path: Path) -> dict:
     t0 = t1 = None
     user_set: set[str] = set()
     texts: Counter = Counter()
-    medals: Counter = Counter()
+    medal_msgs: Counter = Counter()      # 等级档位 -> 带牌弹幕条数
+    medal_users: dict[str, set[str]] = {}  # 等级档位 -> 发言人集合
+    badged_msgs = 0                      # 带粉丝牌的弹幕条数（含等级缺失）
     sc_users: dict[str, dict] = {}
     minutes: Counter = Counter()
     rev_minutes: dict[int, float] = {}
@@ -205,7 +208,12 @@ def summarize_file(path: Path) -> dict:
                 texts[rec["text"]] += 1
             medal = rec.get("medal")
             if isinstance(medal, dict) and medal.get("name"):
-                medals[medal["name"]] += 1
+                badged_msgs += 1
+                label = medal_level_label(medal.get("level"))
+                if label:
+                    medal_msgs[label] += 1
+                    if uid:
+                        medal_users.setdefault(label, set()).add(uid)
         elif typ == "super_chat":
             sc_n += 1
             sc_amount += float(rec.get("price_rmb", 0) or 0)
@@ -316,7 +324,13 @@ def summarize_file(path: Path) -> dict:
         "top_texts": texts.most_common(10),
         "top_sc": sorted(sc_users.values(),
                          key=lambda u: u["amount"], reverse=True)[:5],
-        "top_medals": medals.most_common(5),
+        "medal_levels": [
+            {"label": label, "messages": medal_msgs[label],
+             "users": len(medal_users.get(label, ()))}
+            for label in MEDAL_LEVEL_LABELS if medal_msgs[label]
+        ],
+        "medal_badged": badged_msgs,
+        "medal_rate": round(badged_msgs * 100 / danmaku, 1) if danmaku else 0.0,
     }
 
 
@@ -480,7 +494,7 @@ def _card_defs(s: dict):
         ("aud_peak", "峰值房间观众",
          _fmt_n(s["aud_peak"]) if s["has_aud"] else "—", "blue"),
         ("danmaku", "弹幕总数", _fmt_n(s["danmaku"]), "text"),
-        ("users", "独立观众", _fmt_n(s["users"]), "text"),
+        ("users", "发言观众", _fmt_n(s["users"]), "text"),
         ("pop_peak", "峰值人气",
          _fmt_n(s["pop_peak"]) if s["has_pop"] else "—", "primary"),
         ("pop_avg", "平均人气",
@@ -650,7 +664,7 @@ def _sec_dm(img, d, s, th, pal, fonts, x, y, w):
 _RANK_DEFS = {
     "top_texts": ("高频弹幕 Top10", lambda s: _render_top_texts(s["top_texts"])),
     "top_sc": ("SC 贡献榜 Top5", lambda s: _render_top_sc(s["top_sc"])),
-    "top_medals": ("粉丝牌 Top5", lambda s: _render_top_medals(s["top_medals"])),
+    "top_medals": ("粉丝牌等级分布", lambda s: _render_medal_levels(s)),
 }
 
 
@@ -757,9 +771,15 @@ def _render_top_sc(items):
     return rows or [("text3", "本场无 SC")]
 
 
-def _render_top_medals(items):
-    rows = [("text2", f"{name}　{cnt} 条") for name, cnt in items]
-    return rows or [("text3", "暂无粉丝牌数据")]
+def _render_medal_levels(s):
+    """粉丝牌等级分布：逐档人数 / 条数，末行戴牌率；无档位数据时给空态。"""
+    rows = [("text2", f"{it['label']}　{it['users']} 人 / {it['messages']} 条")
+            for it in s.get("medal_levels", [])]
+    if not rows:
+        return [("text3", "暂无粉丝牌等级数据")]
+    rows.append(("text3", f"戴牌率 {s.get('medal_rate', 0):.1f}%"
+                          f"（{s.get('medal_badged', 0)} / {s['danmaku']} 条）"))
+    return rows
 
 
 def _draw_empty(d, x, y, w, h, msg, pal: Palette, fonts: FontResolver):
@@ -1036,10 +1056,15 @@ def demo_summary() -> dict:
             {"uname": "路人甲", "count": 4, "amount": 60.0},
             {"uname": "鱼**饼", "count": 1, "amount": 30.0},
         ],
-        "top_medals": [
-            ("猫罐头", 1240), ("粉丝团", 866), ("舰长席", 512),
-            ("老粉", 388), ("新手上路", 205),
+        "medal_levels": [
+            {"label": "Lv.1-9", "users": 620, "messages": 2140},
+            {"label": "Lv.10-19", "users": 388, "messages": 1860},
+            {"label": "Lv.20-29", "users": 152, "messages": 940},
+            {"label": "Lv.30-39", "users": 46, "messages": 310},
+            {"label": "Lv.40+", "users": 12, "messages": 88},
         ],
+        "medal_badged": 5338,
+        "medal_rate": 41.6,
     }
 
 

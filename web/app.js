@@ -2808,6 +2808,12 @@ function fillSettings() {
   $('#setVideoMinFree').value = s.video_min_free_gb ?? 5;
   $('#setVideoDir').value = s.video_dir || '';
   updateVideoDirEff();
+  // 下播自动切片
+  $('#swClipAutoClean').checked = !!s.clip_auto_clean;
+  $('#setClipDirClean').value = s.clip_dir_clean || '';
+  $('#swClipAutoDanmaku').checked = !!s.clip_auto_danmaku;
+  $('#setClipDirDanmaku').value = s.clip_dir_danmaku || '';
+  updateClipDirEff();
   // AI 高能解读
   $('#swLlmAuto').checked = !!s.llm_auto_analyze;
   $('#setLlmBase').value = s.llm_base_url || '';
@@ -2839,6 +2845,8 @@ const SETTINGS_FIELDS = ['#setSess', '#setSalt', '#setDataDir', '#setLogDir',
   '#swSc', '#swGifts', '#swEmoticon', '#swModeration', '#swAnon', '#swSanitize', '#swAutoStart',
   '#swAutostart', '#setPoll', '#setIdle', '#setUpdateSource',
   '#swVideoEnabled', '#setVideoQn', '#setVideoMinFree', '#setVideoDir',
+  '#swClipAutoClean', '#setClipDirClean',
+  '#swClipAutoDanmaku', '#setClipDirDanmaku',
   '#swLlmAuto', '#setLlmBase', '#setLlmKey', '#setLlmModel'];
 SETTINGS_FIELDS.forEach((sel) => {
   const el = $(sel);
@@ -2875,6 +2883,10 @@ function collectSettingsPatch() {
     video_qn: Number($('#setVideoQn').value) || 10000,
     video_min_free_gb: Number($('#setVideoMinFree').value) || 5,
     video_dir: $('#setVideoDir').value.trim(),
+    clip_auto_clean: $('#swClipAutoClean').checked,
+    clip_dir_clean: $('#setClipDirClean').value.trim(),
+    clip_auto_danmaku: $('#swClipAutoDanmaku').checked,
+    clip_dir_danmaku: $('#setClipDirDanmaku').value.trim(),
     llm_auto_analyze: $('#swLlmAuto').checked,
     llm_base_url: $('#setLlmBase').value.trim(),
     llm_model: $('#setLlmModel').value.trim(),
@@ -3388,8 +3400,22 @@ function updateVideoDirEff() {
     || state.settings.data_dir_effective || '—';
   $('#videoDirEff').textContent = custom
     || `${dataBase}\\${state.settings.video_subdir || 'video'}`;
+  updateClipDirEff();
 }
 $('#setVideoDir').addEventListener('input', updateVideoDirEff);
+/* 自动切片目录：留空=视频保存目录下 clips/clean、clips/danmaku（按主播分子目录） */
+function updateClipDirEff() {
+  const dataBase = $('#setDataDir').value.trim().replace(/^"|"$/g, '')
+    || state.settings.data_dir_effective || '—';
+  const videoBase = $('#setVideoDir').value.trim().replace(/^"|"$/g, '')
+    || `${dataBase}\\${state.settings.video_subdir || 'video'}`;
+  const clean = $('#setClipDirClean').value.trim().replace(/^"|"$/g, '');
+  const danmaku = $('#setClipDirDanmaku').value.trim().replace(/^"|"$/g, '');
+  $('#clipCleanDirEff').textContent = clean || `${videoBase}\\clips\\clean`;
+  $('#clipDanmakuDirEff').textContent = danmaku || `${videoBase}\\clips\\danmaku`;
+}
+$('#setClipDirClean').addEventListener('input', updateClipDirEff);
+$('#setClipDirDanmaku').addEventListener('input', updateClipDirEff);
 /* 日志目录留空=数据目录/logs；与数据目录输入联动预览 */
 function updateLogDirEff() {
   const custom = $('#setLogDir').value.trim().replace(/^"|"$/g, '');
@@ -4255,7 +4281,9 @@ function renderReport(d) {
   const hourly = d.hourly.map((v, h) => ({ label: `${h}时`, value: v }));
   const lens = d.length_buckets.map((b) => ({ label: b.label, value: b.value }));
   const perFile = d.per_file_bars.map((b) => ({ label: b.label, value: b.value }));
-  const medals = d.top_medals.map((m) => ({ label: m.name, value: m.count }));
+  const medals = d.medal_levels.map((m) => ({
+    label: `${m.label}（${m.users} 人）`, value: m.messages, suffix: ' 条',
+  }));
   const modes = d.modes.map((m) => ({ label: m.label, value: m.value }));
 
   $('#analysisReport').innerHTML = `
@@ -4266,7 +4294,7 @@ function renderReport(d) {
     </div>
     <div class="ana-cards">
       ${card(fmt.n(t.danmaku), '弹幕总数', 'accent')}
-      ${card(fmt.n(t.users), '独立用户')}
+      ${card(fmt.n(t.users), '发言观众')}
       ${card(fmt.n(t.super_chat), 'SC 条数')}
       ${card('¥' + fmt.n(t.sc_amount), 'SC 总金额', 'gold')}
       ${card('¥' + fmt.n(t.revenue ?? t.sc_amount), '总营收(SC+金礼物)', 'gold')}
@@ -4326,7 +4354,7 @@ function renderReport(d) {
           </div>`).join('') : '<div class="muted">选中文件中没有 SC</div>'}
       </div>
       <div class="chart-card">
-        <h3>粉丝牌分布 Top 10</h3>${hRows(medals)}
+        <h3>粉丝牌等级分布 <span class="muted">戴牌率 ${(d.medal_rate ?? 0).toFixed(1)}%（${fmt.n(d.medal_badged)} / ${fmt.n(t.danmaku)} 条）</span></h3>${hRows(medals)}
       </div>
       <div class="chart-card">
         <h3>弹幕模式分布</h3>${hRows(modes)}
@@ -4558,7 +4586,7 @@ async function openReport(kind, path) {
         ${(s.watched_show || s.watched_recorded) ? '· 累计看过 ' + fmt.esc(s.watched_show || s.watched_recorded) : ''}</div>
       <div class="dedup-stats">
         ${row('弹幕总数', fmt.n(s.danmaku))}
-        ${row('独立观众', fmt.n(s.users))}
+        ${row('发言观众', fmt.n(s.users))}
         ${row('峰值人气', s.has_pop ? fmt.n(s.pop_peak) : '无数据', s.has_pop ? 'warn' : '')}
         ${row('平均人气', s.has_pop ? fmt.n(s.pop_avg) : '无数据')}
         ${row('总营收', '¥' + fmt.n(s.revenue), 'ok')}

@@ -723,7 +723,7 @@ def create_app() -> FastAPI:
         s.pop("dm_bars", None)
         s.pop("top_texts", None)
         s.pop("top_sc", None)
-        s.pop("top_medals", None)
+        s.pop("medal_levels", None)
         return s
 
     @app.post("/api/report/summary")

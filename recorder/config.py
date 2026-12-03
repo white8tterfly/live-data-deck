@@ -36,11 +36,13 @@ ENV_FILE = ROOT_DIR / ".env"
 _BOOL_FIELDS = ("record_sc", "record_gifts", "filter_pure_emoticon",
                 "record_moderation",
                 "anonymize", "sanitize_text", "auto_start", "autostart",
-                "video_enabled", "llm_auto_analyze", "auto_report")
+                "video_enabled", "llm_auto_analyze", "auto_report",
+                "clip_auto_clean", "clip_auto_danmaku")
 _INT_FIELDS = ("offline_poll_sec", "idle_stop_minutes",
                "video_qn", "video_min_free_gb")
 _STR_FIELDS = ("anon_salt", "data_dir", "records_subdir", "weak_subdir",
-               "video_subdir", "video_dir", "log_dir", "report_dir")
+               "video_subdir", "video_dir", "log_dir", "report_dir",
+               "clip_dir_clean", "clip_dir_danmaku")
 # 战报后置钩子是命令行原文，不能参与目录名净化
 _HOOK_STR_FIELDS = ("report_hook_cmd",)
 # AI 配置字符串字段单独成组：不参与目录名校验，仅做存取
@@ -146,6 +148,11 @@ class Settings:
     video_dir: str = ""
     # 运行日志目录：空串=数据目录下 logs/；非空=独立路径（支持 ~ 展开）
     log_dir: str = ""
+    # 下播后自动切片：无弹幕原片与弹幕烧录版各自独立开关（默认关）与存放根目录
+    clip_auto_clean: bool = False
+    clip_auto_danmaku: bool = False
+    clip_dir_clean: str = ""
+    clip_dir_danmaku: str = ""
     # 战报输出：下播后自动生成 PNG 开关（默认关）+ 保存目录（空=数据目录下 reports/）+ 生成后命令
     auto_report: bool = False
     report_dir: str = ""
@@ -215,6 +222,20 @@ class Settings:
             return Path(custom).expanduser()
         return self.data_path() / "logs"
 
+    def clip_clean_root(self) -> Path:
+        """下播自动切片的无弹幕原片根目录（其下再按主播分目录）。"""
+        custom = self.clip_dir_clean.strip()
+        if custom:
+            return Path(custom).expanduser()
+        return self.video_path() / "clips" / "clean"
+
+    def clip_danmaku_root(self) -> Path:
+        """下播自动切片的弹幕烧录版根目录（其下再按主播分目录）。"""
+        custom = self.clip_dir_danmaku.strip()
+        if custom:
+            return Path(custom).expanduser()
+        return self.video_path() / "clips" / "danmaku"
+
     def report_path(self) -> Path:
         """自动战报落盘目录。
 
@@ -253,6 +274,8 @@ class Settings:
         d["video_dir_effective"] = str(self.video_path())
         d["log_dir_effective"] = str(self.log_path())
         d["report_dir_effective"] = str(self.report_path())
+        d["clip_clean_dir_effective"] = str(self.clip_clean_root())
+        d["clip_danmaku_dir_effective"] = str(self.clip_danmaku_root())
         d["autostart_supported"] = autostart.is_supported()
         return d
 
@@ -368,6 +391,11 @@ class SettingsStore:
             s.log_dir = str(patch["log_dir"]).strip().strip('"').strip()
         if patch.get("report_dir") is not None:
             s.report_dir = str(patch["report_dir"]).strip().strip('"').strip()
+        if patch.get("clip_dir_clean") is not None:
+            s.clip_dir_clean = str(patch["clip_dir_clean"]).strip().strip('"').strip()
+        if patch.get("clip_dir_danmaku") is not None:
+            s.clip_dir_danmaku = (str(patch["clip_dir_danmaku"]).strip()
+                                  .strip('"').strip())
         if patch.get("report_hook_cmd") is not None:
             s.report_hook_cmd = str(patch["report_hook_cmd"]).strip()
         for k in ("records_subdir", "weak_subdir", "video_subdir"):
@@ -408,7 +436,9 @@ class SettingsStore:
         for label, p in (("数据目录", s.data_path()),
                          ("视频保存目录", s.video_path()),
                          ("日志保存目录", s.log_path()),
-                         ("战报保存目录", s.report_path())):
+                         ("战报保存目录", s.report_path()),
+                         ("无弹幕切片目录", s.clip_clean_root()),
+                         ("弹幕切片目录", s.clip_danmaku_root())):
             try:
                 p.mkdir(parents=True, exist_ok=True)
                 test_file = p / ".write_test"

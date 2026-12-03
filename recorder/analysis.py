@@ -21,6 +21,21 @@ TOP_N = 20
 LEN_LABELS = ("1-5字", "6-10字", "11-20字", "21-50字", "50字+")
 MODE_NAMES = {1: "滚动", 4: "底部", 5: "顶部"}
 
+# 粉丝牌等级档位。单房间录制时观众戴的几乎都是本房间牌子，按牌子名排名只剩一条，
+# 按等级分段才能看出核心老粉的深浅结构。
+MEDAL_LEVEL_LABELS = ("Lv.1-9", "Lv.10-19", "Lv.20-29", "Lv.30-39", "Lv.40+")
+
+
+def medal_level_label(level) -> str | None:
+    """粉丝牌等级 → 档位标签；缺字段或非正整数返回 None，由调用方决定是否忽略。"""
+    try:
+        lv = int(level)
+    except (TypeError, ValueError):
+        return None
+    if lv <= 0:
+        return None
+    return MEDAL_LEVEL_LABELS[min(lv // 10, len(MEDAL_LEVEL_LABELS) - 1)]
+
 
 def _iter_records(path: Path):
     """逐行读 jsonl，跳过空行与坏行。"""
@@ -62,7 +77,9 @@ def analyze_files(paths: list[Path]) -> dict:
 
     users: dict[str, dict] = {}          # uid -> 聚合
     texts: Counter = Counter()
-    medals: Counter = Counter()
+    medal_msgs: Counter = Counter()      # 等级档位 -> 带牌弹幕条数
+    medal_users: dict[str, set] = defaultdict(set)  # 等级档位 -> 发言人集合
+    badged_msgs = 0                      # 带粉丝牌的弹幕条数（含等级缺失）
     modes: Counter = Counter()
     lens: Counter = Counter()
     hourly: Counter = Counter()
@@ -105,7 +122,12 @@ def analyze_files(paths: list[Path]) -> dict:
                     lens[_len_bucket(len(text))] += 1
                 medal = rec.get("medal")
                 if isinstance(medal, dict) and medal.get("name"):
-                    medals[medal["name"]] += 1
+                    badged_msgs += 1
+                    label = medal_level_label(medal.get("level"))
+                    if label:
+                        medal_msgs[label] += 1
+                        if uid:
+                            medal_users[label].add(uid)
                 modes[MODE_NAMES.get(rec.get("mode"), "其他")] += 1
             elif typ == "super_chat":
                 f_sc += 1
@@ -254,8 +276,13 @@ def analyze_files(paths: list[Path]) -> dict:
               "count": u["sc_count"], "amount": round(u["sc_amount"], 2)}
              for u in users.values() if u["sc_count"] > 0),
             key=lambda x: x["amount"], reverse=True)[:10],
-        "top_medals": [{"name": n, "count": c}
-                       for n, c in medals.most_common(10)],
+        "medal_levels": [
+            {"label": label, "messages": medal_msgs[label],
+             "users": len(medal_users.get(label, ()))}
+            for label in MEDAL_LEVEL_LABELS if medal_msgs[label]
+        ],
+        "medal_badged": badged_msgs,
+        "medal_rate": round(badged_msgs * 100 / total_dm, 1) if total_dm else 0.0,
         "modes": [{"label": m, "value": modes.get(m, 0)}
                   for m in ("滚动", "底部", "顶部", "其他") if modes.get(m)],
     }

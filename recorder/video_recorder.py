@@ -19,6 +19,7 @@ import json
 import random
 import re
 import shutil
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -42,7 +43,14 @@ PLAY_RETRY_SEC = 20
 RECONNECT_BASE = 2
 RECONNECT_CAP = 30
 
+AUTO_CLIP_WINDOW_SEC = 60    # 自动切片沿用高能时间轴的 60s 统计窗口
+AUTO_CLIP_TOP_N = 8          # 每场最多自动切出的高能窗口数
+AUTO_CLIP_MAX_SEC = 900      # 单个切片时长上限，与手动切片接口一致
+
 FLV_MAGIC = b"FLV\x01"
+
+# 自动切片后台任务集合：持有引用防止被事件循环回收
+_bg_clips: set[asyncio.Task] = set()
 
 
 class DiskLowError(RuntimeError):
@@ -124,12 +132,13 @@ async def video_supervise(rt: RoomRuntime, session: LiveRoomSession,
             else:
                 # live_status==1（含任务启动时主播已在播、运行中才打开开关）：立即起录
                 ended = await _run_one_session(rt, session, settings, bus)
-                # 正常下播且开了 AI 自动解读：异步跑 LLM（失败只告警，不影响录制循环）
-                # 该开关支持房间级覆盖（rt.ov_llm_auto_analyze）
-                if (ended and ended.get("reason") == "live_end"
-                        and _eff_auto_analyze(rt, settings)
-                        and settings.llm_ready()):
-                    await _auto_analyze_session(rt, settings, bus, ended)
+                # 正常下播：自动切片以后台任务执行，不阻塞后续开播检测
+                if ended and ended.get("reason") == "live_end":
+                    _schedule_auto_clip(rt, settings, bus, ended)
+                    # AI 自动解读按原有开关独立触发（支持房间级覆盖）
+                    if (_eff_auto_analyze(rt, settings)
+                            and settings.llm_ready()):
+                        await _auto_analyze_session(rt, settings, bus, ended)
     except asyncio.CancelledError:
         bus.log("info", f"[{rt.vup}] 视频录制协程已停止", rt.room_id)
         raise
@@ -175,6 +184,208 @@ async def _auto_analyze_session(rt: RoomRuntime, settings: Settings,
     bus.log("info", f"[{rt.vup}] 🤖 AI 自动解读完成：{base}", rt.room_id)
     bus.emit("video", {"room_id": rt.room_id, "vup": rt.vup,
                        "status": "ai_done", "session": base})
+
+
+def _schedule_auto_clip(rt: RoomRuntime, settings: Settings,
+                        bus: EventBus, ended: dict) -> None:
+    """正常下播后按开关起一个自动切片后台任务。
+
+    只做轻量判断与建任务：切片涉及多次 ffmpeg 调用，不能卡住视频监督协程，
+    否则主播快速重开播时新一场会迟迟不起录。
+    """
+    if not settings.clip_auto_clean and not settings.clip_auto_danmaku:
+        return
+    task = asyncio.create_task(_auto_clip_session(rt, settings, bus, ended))
+    _bg_clips.add(task)
+    task.add_done_callback(_bg_clips.discard)
+
+
+def _part_start_ts(meta: dict, part: str) -> float | None:
+    """分段在绝对时间轴上的起点（场次开始计秒的换算基准）。"""
+    for seg in meta.get("segments", []):
+        if not seg.get("discarded") and str(seg.get("file")) == part:
+            try:
+                return float(seg.get("start_ts") or 0)
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def _ensure_session_ass(meta: dict, meta_path: Path, out_dir: Path,
+                        base: str, records_dir: Path, vup: str) -> Path | None:
+    """返回本场 ASS 字幕路径；meta 未记录或文件缺失时按 jsonl 现场生成并回写。
+
+    弹幕版切片必须依赖 ASS；生成器无可渲染事件时返回 None，调用方跳过弹幕版。
+    """
+    name = str(meta.get("ass") or "")
+    if name:
+        p = out_dir / name
+        if p.is_file():
+            return p
+    jsonl = records_dir / vup / str(meta.get("jsonl") or "")
+    try:
+        name = generate_ass(jsonl, out_dir / f"{base}.ass", meta)
+    except (OSError, RuntimeError):
+        return None
+    if not name:
+        return None
+    meta["ass"] = name
+    try:
+        write_meta(meta, meta_path)
+    except OSError:
+        pass
+    return out_dir / name
+
+
+def _unlink_quiet(path: Path | None) -> None:
+    """删除半成品 / 临时文件，失败不影响主流程。"""
+    if path is None:
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+async def _auto_clip_session(rt: RoomRuntime, settings: Settings,
+                             bus: EventBus, ended: dict) -> None:
+    """按本场规则高能窗口自动切片，分别产出无弹幕原片与弹幕烧录版。
+
+    切片依据是 highlights.detect_highlights（与「高能时间轴」同口径），
+    不依赖 AI 接口配置；每个窗口的失败只记 warning，不中断其它窗口。
+    """
+    # 延迟导入：高能检测只在下播后用到，保持录制主链路启动轻量
+    from . import highlights as highlights_mod
+
+    base = str(ended.get("base") or "")
+    out_dir = settings.video_path() / rt.vup
+    meta = load_meta(meta_path_for(out_dir, base))
+    if not meta:
+        bus.log("warning",
+                f"[{rt.vup}] 自动切片跳过：场次元数据缺失（{base}）",
+                rt.room_id)
+        return
+    jsonl = settings.records_dir / rt.vup / str(ended.get("jsonl") or "")
+    if not jsonl.is_file():
+        bus.log("warning",
+                f"[{rt.vup}] 自动切片跳过：弹幕记录缺失（{base}）",
+                rt.room_id)
+        return
+    ff = await asyncio.to_thread(media.find_ffmpeg)
+    if not ff:
+        bus.log("warning",
+                f"[{rt.vup}] 自动切片跳过：未检测到 ffmpeg"
+                f"（安装并加入 PATH 后下次下播生效）", rt.room_id)
+        return
+
+    clean_on = settings.clip_auto_clean
+    danmaku_on = settings.clip_auto_danmaku
+    bus.log("info",
+            f"[{rt.vup}] ✂ 开始按高能窗口自动切片：{base}"
+            f"（无弹幕 {'开' if clean_on else '关'} / "
+            f"弹幕版 {'开' if danmaku_on else '关'}）",
+            rt.room_id)
+    try:
+        rule = await asyncio.to_thread(
+            highlights_mod.detect_highlights, jsonl, meta,
+            AUTO_CLIP_WINDOW_SEC, AUTO_CLIP_TOP_N)
+    except Exception as e:
+        bus.log("warning",
+                f"[{rt.vup}] 自动切片跳过：高能检测失败（{str(e)[:100]}）",
+                rt.room_id)
+        return
+    windows = [w for w in (rule.get("windows") or []) if w.get("seek")]
+    if not windows:
+        bus.log("warning", f"[{rt.vup}] 自动切片跳过：本场没有可切的高能窗口",
+                rt.room_id)
+        return
+
+    ass_path = None
+    if danmaku_on:
+        mpath = meta_path_for(out_dir, base)
+        ass_path = _ensure_session_ass(meta, mpath, out_dir, base,
+                                       settings.records_dir, rt.vup)
+        if not ass_path:
+            bus.log("warning",
+                    f"[{rt.vup}] 弹幕版自动切片跳过：本场没有可用的弹幕字幕",
+                    rt.room_id)
+
+    clean_root = settings.clip_clean_root() / rt.vup
+    danmaku_root = settings.clip_danmaku_root() / rt.vup
+    t0 = float(meta.get("start_ts") or 0)
+    done_clean = done_danmaku = 0
+
+    for idx, win in enumerate(windows, 1):
+        seek = win.get("seek") or {}
+        part = str(seek.get("part") or "")
+        start = float(seek.get("start_sec") or 0)
+        end = float(seek.get("end_sec") or 0)
+        if not part or end <= start:
+            continue
+        src = out_dir / part
+        if not src.is_file():
+            bus.log("warning",
+                    f"[{rt.vup}] 自动切片跳过窗口 {idx}：分段文件不存在（{part}）",
+                    rt.room_id)
+            continue
+        duration = min(end - start, AUTO_CLIP_MAX_SEC)
+        try:
+            stamp = datetime.fromtimestamp(
+                float(win.get("start_ts") or 0)).strftime("%H%M%S")
+        except (OSError, OverflowError, ValueError):
+            stamp = f"{idx:02d}"
+
+        if clean_on:
+            dst = clean_root / f"{base}.clip_{idx:02d}_{stamp}.flv"
+            try:
+                await asyncio.to_thread(
+                    media.cut_clip, src, dst, start, duration)
+                done_clean += 1
+            except Exception as e:
+                _unlink_quiet(dst)
+                bus.log("warning",
+                        f"[{rt.vup}] 无弹幕切片失败（窗口 {idx}）："
+                        f"{str(e)[:100]}", rt.room_id)
+
+        if danmaku_on and ass_path:
+            dst = danmaku_root / f"{base}.clip_{idx:02d}_{stamp}.danmaku.mp4"
+            part_start = _part_start_ts(meta, part)
+            offset = (max(0.0, part_start - t0) if part_start else 0.0) \
+                + max(0.0, start)
+            tmp_ass: Path | None = None
+            try:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                use_ass = ass_path
+                if offset > 0:
+                    tmp_ass = Path(tempfile.gettempdir()) / (
+                        f"ldd_auto_clip_{base}_{idx}.ass")
+                    await asyncio.to_thread(
+                        media.shift_ass, ass_path, tmp_ass, offset)
+                    use_ass = tmp_ass
+                await asyncio.to_thread(
+                    media.burn_subtitle, ff, src, use_ass, dst,
+                    duration, None, start, duration)
+                done_danmaku += 1
+            except Exception as e:
+                _unlink_quiet(dst)
+                bus.log("warning",
+                        f"[{rt.vup}] 弹幕版切片失败（窗口 {idx}）："
+                        f"{str(e)[:100]}", rt.room_id)
+            finally:
+                _unlink_quiet(tmp_ass)
+
+    if done_clean or done_danmaku:
+        bus.log("info",
+                f"[{rt.vup}] ✂ 自动切片完成：无弹幕 {done_clean} 个 / "
+                f"弹幕版 {done_danmaku} 个（窗口共 {len(windows)} 个）",
+                rt.room_id)
+        bus.emit("video", {"room_id": rt.room_id, "vup": rt.vup,
+                           "status": "auto_clip_done", "session": base,
+                           "clean": done_clean, "danmaku": done_danmaku})
+    else:
+        bus.log("warning",
+                f"[{rt.vup}] 自动切片未产出文件（{len(windows)} 个窗口全部失败）",
+                rt.room_id)
 
 
 def _jsonl_for_session(rt: RoomRuntime, start_ts: float) -> str:

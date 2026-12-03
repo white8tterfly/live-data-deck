@@ -77,12 +77,12 @@ SECTION_META = (
 RANK_META = (
     ("top_texts", "高频弹幕 Top10"),
     ("top_sc", "SC 贡献榜 Top5"),
-    ("top_medals", "粉丝牌 Top5"),
+    ("top_medals", "粉丝牌等级分布"),
 )
 CARD_META = (
     ("aud_peak", "峰值房间观众"),
     ("danmaku", "弹幕总数"),
-    ("users", "独立观众"),
+    ("users", "发言观众"),
     ("pop_peak", "峰值人气"),
     ("pop_avg", "平均人气"),
     ("revenue", "总营收"),
