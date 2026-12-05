@@ -4259,6 +4259,56 @@ function fillDs() {
   $('#dsShowColor').checked = !!style.show_color;
   $('#dsFixedMode').checked = !!style.fixed_mode;
   $('#dsScCard').checked = !!style.sc_card;
+  $('#dsScX').value = style.sc_x ?? 56;
+  $('#dsScBottom').value = style.sc_bottom ?? 3;
+  $('#dsScWidth').value = style.sc_width ?? 42;
+  $('#dsScMinHeight').value = style.sc_min_height ?? 0;
+  $('#dsScFontScale').value = style.sc_font_scale ?? 1;
+  $('#dsScOpacity').value = style.sc_opacity ?? 100;
+  updateDsScEnabled();
+}
+
+const DS_SC_LAYOUT_DEFAULTS = {
+  sc_x: 56, sc_bottom: 3, sc_width: 42, sc_min_height: 0, sc_font_scale: 1,
+  sc_opacity: 100,
+};
+const DS_SC_FIELDS = [
+  ['sc_x', '#dsScX'],
+  ['sc_bottom', '#dsScBottom'],
+  ['sc_width', '#dsScWidth'],
+  ['sc_min_height', '#dsScMinHeight'],
+  ['sc_font_scale', '#dsScFontScale'],
+  ['sc_opacity', '#dsScOpacity'],
+];
+
+/* 预览使用钳制后的值；保存保留原始输入，交给后端校验并回显中文错误 */
+function collectDsSc(forSave = false) {
+  const out = {};
+  const limits = {
+    sc_x: [0, 100], sc_bottom: [0, 90], sc_width: [15, 80],
+    sc_min_height: [0, 80], sc_font_scale: [0.6, 2], sc_opacity: [10, 100],
+  };
+  DS_SC_FIELDS.forEach(([key, sel]) => {
+    const raw = $(sel).value.trim();
+    const n = Number(raw);
+    const [lo, hi] = limits[key];
+    const valid = raw !== '' && Number.isFinite(n);
+    if (forSave) {
+      out[key] = valid ? n : NaN;
+    } else {
+      out[key] = valid ? Math.max(lo, Math.min(hi, n)) : DS_SC_LAYOUT_DEFAULTS[key];
+    }
+  });
+  if (!forSave) out.sc_x = Math.min(out.sc_x, 100 - out.sc_width);
+  return out;
+}
+
+function updateDsScEnabled() {
+  const enabled = $('#dsScCard').checked;
+  $('#dsScLayout').disabled = !enabled;
+  // legend 内的按钮不受 fieldset 禁用规则约束，需单独处理
+  $('#btnDsScReset').disabled = !enabled;
+  $('#dsScSample').classList.toggle('ds-sc-disabled', !enabled);
 }
 
 /* 表单 → 弹幕样式对象 */
@@ -4280,6 +4330,7 @@ function collectDs() {
     show_color: $('#dsShowColor').checked,
     fixed_mode: $('#dsFixedMode').checked,
     sc_card: $('#dsScCard').checked,
+    ...collectDsSc(true),
   };
 }
 
@@ -4412,6 +4463,11 @@ function applyDsStatic() {
   const g = dsGeom(st);
   box.style.setProperty('--ds-area-h', `${Number(st.area_ratio) * 100}%`);
   box.style.setProperty('--ds-op', String(st.opacity));
+  const sc = collectDsSc();
+  box.style.setProperty('--ds-sc-x', `${sc.sc_x}%`);
+  box.style.setProperty('--ds-sc-w', `${sc.sc_width}%`);
+  box.style.setProperty('--ds-sc-min-h', `${sc.sc_min_height}%`);
+  box.style.setProperty('--ds-sc-op', String(sc.sc_opacity / 100));
   if (g) {
     box.style.setProperty('--ds-fs', `${g.S}px`);
     box.style.setProperty('--ds-fw', st.bold ? '700' : '400');
@@ -4436,13 +4492,33 @@ function applyDsStatic() {
   card.hidden = !st.sc_card;
   plain.hidden = st.sc_card;
   if (g) {
-    const hs = Math.max(10, g.S * 0.72), bs = Math.max(11, g.S * 0.92);
-    $('#dsScSample .ds-sc-head').style.fontSize = `${hs}px`;
-    $('#dsScSample .ds-sc-body').style.fontSize = `${bs}px`;
+    const scale = Math.max(0.6, Math.min(Number(sc.sc_font_scale) || 1, 2));
+    const hs = Math.max(6, g.S * 0.72 * scale);
+    const bs = Math.max(7, g.S * 0.92 * scale);
+    const padX = Math.max(2, g.S * 0.5 * scale);
+    const padY = Math.max(2, g.S * 0.5 * scale);
+    const head = $('#dsScSample .ds-sc-head');
+    const body = $('#dsScSample .ds-sc-body');
+    head.style.fontSize = `${hs}px`;
+    head.style.lineHeight = '1.4';
+    body.style.fontSize = `${bs}px`;
+    body.style.lineHeight = '1.3';
+    $('#dsScSample .ds-sc-content').style.padding = `${padY}px 0`;
+    head.style.paddingLeft = `${padX}px`;
+    head.style.paddingRight = `${padX}px`;
+    body.style.paddingLeft = `${padX}px`;
+    body.style.paddingRight = `${padX}px`;
     plain.style.bottom = st.fixed_mode ? `${g.margin + g.LH + 8}px` : '8px';
   }
   plain.style.fontFamily = fam;
   plain.style.textShadow = sh;
+  // CSS bottom 与 ASS 的顶部 Y 坐标方向相反：长卡顶到 y=0 后，底边允许出画
+  const boxH = box.clientHeight;
+  if (boxH > 0) {
+    const actualHPct = card.offsetHeight / boxH * 100;
+    const bottom = Math.min(sc.sc_bottom, 100 - actualHPct);
+    box.style.setProperty('--ds-sc-bottom', `${bottom}%`);
+  }
 }
 
 /* 启动弹幕预览定时器（重复调用无副作用） */
@@ -4459,6 +4535,134 @@ function stopDsPreview() {
   $$('#dsPreview .ds-dm').forEach((el) => el.remove());
 }
 
+/* SC 布局复位只改本地表单，是否落盘仍由「保存弹幕样式」决定 */
+$('#btnDsScReset').addEventListener('click', () => {
+  DS_SC_FIELDS.forEach(([key, sel]) => {
+    $(sel).value = DS_SC_LAYOUT_DEFAULTS[key];
+  });
+  applyDsStatic();
+  $('#dsResult').textContent = 'SC 布局已复位，点击「保存弹幕样式」后生效';
+});
+
+const dsScCard = $('#dsScSample');
+const dsScResize = $('#dsScResize');
+let dsScGesture = null;
+
+function dsScRound1(v) {
+  return Math.round(v * 10) / 10;
+}
+
+function dsScSet(key, value) {
+  const field = DS_SC_FIELDS.find(([k]) => k === key);
+  if (!field) return;
+  $(field[1]).value = String(dsScRound1(value));
+}
+
+function dsScClampMove(key, value) {
+  const sc = collectDsSc();
+  if (key === 'sc_x') return Math.max(0, Math.min(value, 100 - sc.sc_width));
+  const box = $('#dsPreview');
+  const hPct = box.clientHeight > 0 ? dsScCard.offsetHeight / box.clientHeight * 100 : 0;
+  return Math.max(0, Math.min(value, 90, 100 - hPct));
+}
+
+/* 缩放宽度/高度时保持卡片顶边不动；到达画布边界后才允许顶边移动 */
+function dsScPreserveTop(oldTopPx) {
+  const box = $('#dsPreview');
+  const rect = box.getBoundingClientRect();
+  const newH = dsScCard.offsetHeight;
+  const topPct = (oldTopPx - rect.top) / rect.height * 100;
+  const bottom = 100 - topPct - newH / rect.height * 100;
+  dsScSet('sc_bottom', Math.max(0, Math.min(90, bottom)));
+  applyDsStatic();
+}
+
+function dsScPointerDown(e, mode) {
+  if (!$('#dsScCard').checked || e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  dsScGesture = {
+    mode,
+    pointerId: e.pointerId,
+    clientX: e.clientX,
+    clientY: e.clientY,
+    top: dsScCard.getBoundingClientRect().top,
+    sc: collectDsSc(),
+  };
+  e.currentTarget.focus({ preventScroll: true });
+  e.currentTarget.setPointerCapture(e.pointerId);
+  document.body.classList.add('ds-sc-dragging');
+}
+
+function dsScPointerMove(e) {
+  const g = dsScGesture;
+  if (!g || g.pointerId !== e.pointerId) return;
+  const rect = $('#dsPreview').getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return;
+  const dx = (e.clientX - g.clientX) / rect.width * 100;
+  const dy = (e.clientY - g.clientY) / rect.height * 100;
+  const sc = g.sc;
+  if (g.mode === 'move') {
+    dsScSet('sc_x', dsScClampMove('sc_x', sc.sc_x + dx));
+    dsScSet('sc_bottom', dsScClampMove('sc_bottom', sc.sc_bottom - dy));
+    applyDsStatic();
+  } else {
+    const width = Math.max(15, Math.min(80, sc.sc_width + dx));
+    dsScSet('sc_width', width);
+    dsScSet('sc_x', Math.min(sc.sc_x, Math.max(0, 100 - width)));
+    dsScSet('sc_min_height', Math.max(0, Math.min(80, sc.sc_min_height + dy)));
+    applyDsStatic();
+    dsScPreserveTop(g.top);
+  }
+}
+
+function dsScPointerEnd(e) {
+  if (!dsScGesture || dsScGesture.pointerId !== e.pointerId) return;
+  dsScGesture = null;
+  document.body.classList.remove('ds-sc-dragging');
+}
+
+dsScCard.addEventListener('pointerdown', (e) => dsScPointerDown(e, 'move'));
+dsScResize.addEventListener('pointerdown', (e) => dsScPointerDown(e, 'resize'));
+dsScCard.addEventListener('pointermove', dsScPointerMove);
+dsScCard.addEventListener('pointerup', dsScPointerEnd);
+dsScCard.addEventListener('pointercancel', dsScPointerEnd);
+
+/* 键盘微调：普通 1%，Shift 5%；手柄上下方向键改最小高度 */
+function dsScKeydown(e, resizeMode) {
+  if (!$('#dsScCard').checked) return;
+  const step = e.shiftKey ? 5 : 1;
+  const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
+  if (!keys.includes(e.key)) return;
+  e.preventDefault();
+  const sc = collectDsSc();
+  if (!resizeMode) {
+    if (e.key === 'ArrowLeft') dsScSet('sc_x', dsScClampMove('sc_x', sc.sc_x - step));
+    if (e.key === 'ArrowRight') dsScSet('sc_x', dsScClampMove('sc_x', sc.sc_x + step));
+    if (e.key === 'ArrowUp') dsScSet('sc_bottom', dsScClampMove('sc_bottom', sc.sc_bottom + step));
+    if (e.key === 'ArrowDown') dsScSet('sc_bottom', dsScClampMove('sc_bottom', sc.sc_bottom - step));
+    applyDsStatic();
+    return;
+  }
+  const oldTop = dsScCard.getBoundingClientRect().top;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    const width = Math.max(15, Math.min(80,
+      sc.sc_width + (e.key === 'ArrowRight' ? step : -step)));
+    dsScSet('sc_width', width);
+    dsScSet('sc_x', Math.min(sc.sc_x, Math.max(0, 100 - width)));
+  } else {
+    dsScSet('sc_min_height', Math.max(0, Math.min(80,
+      sc.sc_min_height + (e.key === 'ArrowUp' ? step : -step))));
+  }
+  applyDsStatic();
+  dsScPreserveTop(oldTop);
+}
+dsScCard.addEventListener('keydown', (e) => dsScKeydown(e, false));
+dsScResize.addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  dsScKeydown(e, true);
+});
+
 /* 面板内任意改动：手动画布框启停 + 即时预览（独立保存，不触发统一保存条） */
 function onDsChange(e) {
   if (e.target.name === 'dsCanvasMode') {
@@ -4466,6 +4670,7 @@ function onDsChange(e) {
     $('#dsManualBox').classList.toggle('disabled',
       !(manual && manual.value === 'manual'));
   }
+  if (e.target.id === 'dsScCard') updateDsScEnabled();
   applyDsStatic();
 }
 const dsPanel = document.querySelector('.settings-tabpanel[data-panel="ds"]');

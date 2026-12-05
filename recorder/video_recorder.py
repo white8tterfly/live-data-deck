@@ -777,9 +777,18 @@ def _ass_hex(hex_color: str, alpha: int = 0) -> str:
     return _ass_color(int(str(hex_color).lstrip("#"), 16), alpha)
 
 
+def _fit_single_line(text: str, font_h: float, max_w: float) -> str:
+    """把标题压进可用宽度；超长时逐字砍掉尾部并补省略号。"""
+    if _text_px(text, font_h) <= max_w:
+        return text
+    while text and _text_px(text + "…", font_h) > max_w:
+        text = text[:-1]
+    return text + "…" if text else "…"
+
+
 def _wrap_text(text: str, font_h: float, max_w: float,
-               max_lines: int = 6) -> list[str]:
-    """按估算字宽逐字折行（CJK 可任意断点）；超出 max_lines 的部分截断。"""
+               max_lines: int = 0) -> list[str]:
+    """按估算字宽逐字折行（CJK 可任意断点）；max_lines=0 时不限制行数。"""
     lines: list[str] = []
     cur = ""
     cur_w = 0.0
@@ -789,12 +798,12 @@ def _wrap_text(text: str, font_h: float, max_w: float,
         cw = font_h * (1.0 if ord(ch) > 0x2E7F else 0.55)
         if cur and cur_w + cw > max_w:
             lines.append(cur)
-            if len(lines) >= max_lines:
+            if max_lines and len(lines) >= max_lines:
                 return lines
             cur, cur_w = "", 0.0
         cur += ch
         cur_w += cw
-    if cur and len(lines) < max_lines:
+    if cur and (not max_lines or len(lines) < max_lines):
         lines.append(cur)
     return lines
 
@@ -1011,16 +1020,22 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events: list[tuple[float, str]] = []   # (start_sec, Dialogue 行)
 
     # SC 卡片栈：活动卡片（底边随新卡上推，旧卡用切段实现位置跳变）
-    CW = min(round(W * 0.42), 800)
-    cw_xr = W - max(8, round(W * 0.02))
-    cw_xl = cw_xr - CW
-    bar_w = max(4, round(S * 0.09))
-    pad = round(S * 0.5)
-    gap_v = round(S * 0.35)
-    tx = cw_xl + pad + bar_w + round(S * 0.35)
-    text_w = CW - (tx - cw_xl) - pad
-    hs = round(S * 0.72)          # 标题行字号
-    bs = round(S * 0.92)          # 正文字号
+    sc_scale = max(0.6, min(float(style.sc_font_scale), 2.0))
+    sc_op = max(0.1, min(float(style.sc_opacity) / 100.0, 1.0))
+    sc_alpha = round(255 * (1.0 - sc_op))
+    sc_bg_alpha = 255 - round(255 * sc_op * 0.85)
+    CW = max(1, round(W * float(style.sc_width) / 100.0))
+    cw_xl = min(max(0, round(W * float(style.sc_x) / 100.0)), W - CW)
+    cw_xr = cw_xl + CW
+    base_sc_bottom = H - round(H * float(style.sc_bottom) / 100.0)
+    min_sc_ch = round(H * float(style.sc_min_height) / 100.0)
+    bar_w = max(2, round(S * 0.09 * sc_scale))
+    pad = max(2, round(S * 0.5 * sc_scale))
+    gap_v = max(4, round(S * 0.35))
+    tx = cw_xl + pad + bar_w + round(S * 0.35 * sc_scale)
+    text_w = max(8.0, CW - (tx - cw_xl) - pad)
+    hs = max(8, round(S * 0.72 * sc_scale))   # 标题行字号
+    bs = max(9, round(S * 0.92 * sc_scale))   # 正文字号
     header_h = round(hs * 1.4)
     body_lh = round(bs * 1.3)
     active_sc: list[dict] = []    # {t,end,bottom,segs:[(start,end,bottom)]}
@@ -1045,25 +1060,30 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         fg = ev["sc_fg"] if _hex6(ev["sc_fg"]) else "#FFFFFF"
         dur = max(5, min(ev["sc_time"] or 10, 300))
         uname = _ass_escape(ev["uname"])[:24] or "观众"
+        title = _fit_single_line(f"{uname} · ¥{ev['price']:g}", hs, text_w)
         body_lines = _wrap_text(_ass_escape(ev["text"])[:120], bs, text_w)
-        ch = 2 * pad + header_h + max(1, len(body_lines)) * body_lh
+        natural_ch = 2 * pad + header_h + max(1, len(body_lines)) * body_lh
+        ch = max(natural_ch, min_sc_ch)
+        # 普通卡片完全使用用户底边距；长卡最高只能顶到 y=0，再长则底部出画
+        card_bottom = max(base_sc_bottom, ch)
         # 旧卡全部上移（在 t 时刻切段：前段止于 t，新段从 t 起到各自 end）
         # 最新一张旧卡贴在新卡顶边之上，再依次按各自卡高向上排
-        new_bottom = H - max(8, round(H * 0.03)) - ch - gap_v
+        new_bottom = card_bottom - ch - gap_v
         for c in reversed(active_sc):
             top_seg = c["segs"][-1]
             top_seg["end"] = t
+            old_ch = int(c["geom"]["ch"])
             c["segs"].append({"start": t, "end": c["end"],
                               "bottom": new_bottom})
-            new_bottom -= int(c["geom"]["ch"]) + gap_v
-        card = {"t": t, "end": t + dur, "bottom": H - max(8, round(H * 0.03)),
+            new_bottom -= old_ch + gap_v
+        card = {"t": t, "end": t + dur, "bottom": card_bottom,
                 "segs": [{"start": t, "end": t + dur,
-                          "bottom": H - max(8, round(H * 0.03))}]}
+                          "bottom": card_bottom}]}
         active_sc.append(card)
         # 几何在所有卡片位置确定后统一落行（渲染放到扫描结束后）
         card["geom"] = {
             "bg": bg_hex, "accent": accent, "fg": fg,
-            "uname": uname, "price": ev["price"],
+            "title": title, "price": ev["price"],
             "lines": body_lines, "ch": ch,
         }
 
@@ -1079,27 +1099,29 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 events.append((seg["start"],
                     f"Dialogue: 2,{st},{en},SCDraw,,0,0,0,,"
                     f"{{\\p1\\an7\\pos(0,0)\\bord0\\shad0\\1c"
-                    f"{_ass_hex(g['bg'])}&\\1a&H26&}}"
+                    f"{_ass_hex(g['bg'])}&\\1a&H{sc_bg_alpha:02X}&}}"
                     f"m {cw_xl} {yt} l {cw_xr} {yt} l {cw_xr} {yb} "
                     f"l {cw_xl} {yb}{{\\p0}}"))
                 events.append((seg["start"],
                     f"Dialogue: 2,{st},{en},SCDraw,,0,0,0,,"
                     f"{{\\p1\\an7\\pos(0,0)\\bord0\\shad0\\1c"
-                    f"{_ass_hex(g['accent'])}&\\1a&H00&}}"
+                    f"{_ass_hex(g['accent'])}&\\1a&H{sc_alpha:02X}&}}"
                     f"m {cw_xl} {yt} l {cw_xl + bar_w} {yt} "
                     f"l {cw_xl + bar_w} {yb} l {cw_xl} {yb}{{\\p0}}"))
                 ty = yt + pad // 2
                 events.append((seg["start"],
                     f"Dialogue: 3,{st},{en},SCDraw,,0,0,0,,"
                     f"{{\\an7\\pos({tx},{ty})\\bord1\\shad0\\fs{hs}"
-                    f"\\1c{_ass_hex(g['accent'])}&}}"
-                    f"{g['uname']} · ¥{g['price']:g}"))
+                    f"\\1c{_ass_hex(g['accent'])}&\\1a&H{sc_alpha:02X}&"
+                    f"\\3a&H{sc_alpha:02X}&}}"
+                    f"{g['title']}"))
                 bx = ty + header_h
                 body = "\\N".join(g["lines"])
                 events.append((seg["start"],
                     f"Dialogue: 3,{st},{en},SCDraw,,0,0,0,,"
                     f"{{\\an7\\pos({tx},{bx})\\bord1\\shad0\\fs{bs}"
-                    f"\\1c{_ass_hex(g['fg'])}&}}{body}"))
+                    f"\\1c{_ass_hex(g['fg'])}&\\1a&H{sc_alpha:02X}&"
+                    f"\\3a&H{sc_alpha:02X}&}}{body}"))
 
     for ev in rows:
         rel = ev["ts"] - t0

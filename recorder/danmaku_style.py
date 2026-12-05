@@ -64,6 +64,22 @@ SC_TIER_COLORS: list[tuple[float, str, str]] = [
 SC_FALLBACK_TEXT = "#FFFFFF"
 SC_FALLBACK_ACCENT = "#F6C34B"
 
+# SC 卡片布局均按画布百分比保存，避免换分辨率后位置/尺寸失配
+SC_X_RANGE = (0, 100)
+SC_BOTTOM_RANGE = (0, 90)
+SC_WIDTH_RANGE = (15, 80)
+SC_MIN_HEIGHT_RANGE = (0, 80)
+SC_FONT_SCALE_RANGE = (0.6, 2.0)
+SC_OPACITY_RANGE = (10, 100)
+SC_LAYOUT_DEFAULTS = {
+    "sc_x": 56,
+    "sc_bottom": 3,
+    "sc_width": 42,
+    "sc_min_height": 0,
+    "sc_font_scale": 1.0,
+    "sc_opacity": 100,
+}
+
 
 @dataclass
 class DanmakuStyle:
@@ -81,6 +97,12 @@ class DanmakuStyle:
     show_color: bool = True       # 彩色弹幕（按发送者颜色）
     fixed_mode: bool = True       # 顶部/底部固定弹幕按原模式渲染
     sc_card: bool = True          # SC 原生风卡片；关闭则退回底部一行文字
+    sc_x: float = 56.0            # 卡片左边距 / 画布宽度，百分比
+    sc_bottom: float = 3.0        # 卡片底边距 / 画布高度，百分比
+    sc_width: float = 42.0        # 卡片宽度 / 画布宽度，百分比
+    sc_min_height: float = 0.0    # 最小高度 / 画布高度，0=随正文自适应
+    sc_font_scale: float = 1.0    # 标题、正文与内边距的额外倍率
+    sc_opacity: float = 100.0     # SC 卡片不透明度百分比，独立于普通弹幕 opacity
 
     def cross_seconds(self) -> float:
         """一条弹幕横穿整屏的基准秒数（按速度档位取值）。"""
@@ -157,6 +179,35 @@ def coerce_style(patch: dict, base: DanmakuStyle | None = None) -> DanmakuStyle:
     for k in ("bold", "show_color", "fixed_mode", "sc_card"):
         if k in patch and patch[k] is not None:
             kw[k] = bool(patch[k])
+
+    percent_fields = (
+        ("sc_x", "SC 左边距", SC_X_RANGE),
+        ("sc_bottom", "SC 底边距", SC_BOTTOM_RANGE),
+        ("sc_width", "SC 卡片宽度", SC_WIDTH_RANGE),
+        ("sc_min_height", "SC 最小高度", SC_MIN_HEIGHT_RANGE),
+        ("sc_font_scale", "SC 文字缩放", SC_FONT_SCALE_RANGE),
+        ("sc_opacity", "SC 不透明度", SC_OPACITY_RANGE),
+    )
+    for k, label, (lo, hi) in percent_fields:
+        if k not in patch:
+            continue
+        raw = patch[k]
+        if raw is None or isinstance(raw, bool):
+            raise ValueError(f"{label}必须是数字")
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            raise ValueError(f"{label}必须是数字")
+        if not lo <= value <= hi:
+            if k == "sc_font_scale":
+                raise ValueError(f"{label}需在 {lo:g}–{hi:g} 之间")
+            raise ValueError(f"{label}需在 {lo:g}%–{hi:g}% 之间")
+        kw[k] = value
+
+    # 位置和尺寸分别合法但组合后可能越界：收敛位置，保留用户设置的框体大小
+    kw["sc_x"] = min(kw["sc_x"], max(0.0, 100.0 - kw["sc_width"]))
+    kw["sc_bottom"] = min(
+        kw["sc_bottom"], min(SC_BOTTOM_RANGE[1], 100.0 - kw["sc_min_height"]))
 
     return DanmakuStyle(**kw)
 

@@ -516,6 +516,33 @@ def test_regenerate_ass_normal(client, manager, monkeypatch):
     assert (info["vdir"] / f"{SESSION}.ass").is_file()
 
 
+@pytest.mark.tc("TC-SCL-B04")
+def test_regenerate_ass_uses_saved_sc_layout(client, manager, monkeypatch):
+    """老场次重新生成时读取已保存的 SC 位置与宽度，不重写 FLV。"""
+    _no_ffmpeg(monkeypatch)
+    info = make_session(manager)
+    flv_before = info["seg_path"].read_bytes()
+    jsonl_path = write_jsonl(manager, [])
+    record = {
+        "_type": "super_chat", "ts": T0 + 1, "text": "重生成布局验证",
+        "uname_anon": "观众", "price_rmb": 50, "sc_time": 30,
+    }
+    with jsonl_path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    saved = client.put("/api/danmaku-style", json={
+        "canvas_mode": "manual", "canvas_w": 1920, "canvas_h": 1080,
+        "sc_x": 8, "sc_bottom": 10, "sc_width": 30,
+    })
+    assert saved.status_code == 200
+
+    r = client.post("/api/videos/regenerate-ass",
+                    json={"vup": VUP, "session": SESSION})
+    assert r.status_code == 200
+    ass = (info["vdir"] / f"{SESSION}.ass").read_text(encoding="utf-8")
+    assert re.search(r"m 154 (-?\d+) l 730 \1 l 730 972 l 154 972", ass)
+    assert info["seg_path"].read_bytes() == flv_before
+
+
 # 下载
 
 def test_download_normal(client, manager, monkeypatch):

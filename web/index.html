@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>直播数据舱 · B站直播全数据录制与分析</title>
 <!-- 静态资源带 ?v=N 防缓存版本号：改动对应文件后把 N 加一，浏览器才会加载新版本 -->
-<link rel="stylesheet" href="/styles.css?v=80">
+<link rel="stylesheet" href="/styles.css?v=82">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23fb7299'/%3E%3Cstop offset='1' stop-color='%236fa8c4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='48' height='48' rx='12' fill='url(%23g)'/%3E%3Cg fill='%23fff'%3E%3Ccircle cx='14.1' cy='24' r='3.7'/%3E%3Crect x='21.1' y='17.9' width='4' height='12.2' rx='2' fill-opacity='.9'/%3E%3Crect x='27.5' y='12.8' width='4' height='22.4' rx='2'/%3E%3Crect x='33.9' y='20.5' width='4' height='7' rx='2' fill-opacity='.72'/%3E%3C/g%3E%3C/svg%3E">
 <script>
 /* 主题尽早生效，避免日间模式下先闪一屏深色 */
@@ -652,8 +652,37 @@
               <div class="th-switch-grid">
                 <label class="th-switch"><input type="checkbox" id="dsShowColor" checked><span>保留发送者弹幕颜色（关闭则全部白色）</span></label>
                 <label class="th-switch"><input type="checkbox" id="dsFixedMode" checked><span>按原模式渲染顶部/底部固定弹幕</span></label>
-                <label class="th-switch"><input type="checkbox" id="dsScCard" checked><span>SC 渲染为原生风右下角卡片（关闭则降级为底部金色一行）</span></label>
+                <label class="th-switch"><input type="checkbox" id="dsScCard" checked><span>SC 渲染为原生风卡片（关闭则降级为底部金色一行）</span></label>
               </div>
+
+              <fieldset class="ds-sc-layout" id="dsScLayout">
+                <legend class="ds-sc-legend">SC 卡片位置与尺寸
+                  <button class="btn btn-sm" type="button" id="btnDsScReset">复位 SC 布局</button>
+                </legend>
+                <div class="th-fields">
+                  <label class="th-field">左边距 X（% 画面宽）
+                    <input class="input" id="dsScX" type="number" min="0" max="100" step="1" value="56">
+                  </label>
+                  <label class="th-field">底边距（% 画面高）
+                    <input class="input" id="dsScBottom" type="number" min="0" max="90" step="1" value="3">
+                  </label>
+                  <label class="th-field">卡片宽度（% 画面宽）
+                    <input class="input" id="dsScWidth" type="number" min="15" max="80" step="1" value="42">
+                  </label>
+                  <label class="th-field">最小高度（% 画面高，0 为自适应）
+                    <input class="input" id="dsScMinHeight" type="number" min="0" max="80" step="1" value="0">
+                  </label>
+                  <label class="th-field">文字与内边距倍率
+                    <input class="input" id="dsScFontScale" type="number" min="0.6" max="2" step="0.05" value="1">
+                  </label>
+                  <label class="th-field">SC 不透明度（%）
+                    <input class="input" id="dsScOpacity" type="number" min="10" max="100" step="5" value="100">
+                  </label>
+                </div>
+                <div class="hint" style="margin-top:8px">可直接拖动下方预览中的 SC 卡片移动，拖右下角手柄调整宽度和最小高度；
+                  聚焦卡片或手柄后也可用方向键微调（Shift 步进 5%）。卡片高度始终会随正文行数自动增加，长留言不会被裁掉。
+                  位置按画面百分比保存，保存后重新生成字幕生效。</div>
+              </fieldset>
 
               <div class="guide-lock" style="margin-top:12px">
                 生效范围：保存后<b>新生成</b>的字幕立即采用本样式——包括场次收尾自动生成、
@@ -670,10 +699,16 @@
               <div class="ds-preview" id="dsPreview">
                 <div class="ds-area-mask" id="dsAreaMask"></div>
                 <div class="ds-fixed-top" id="dsFixedTop">顶部固定弹幕示例</div>
-                <div class="ds-sc-card" id="dsScSample">
+                <div class="ds-sc-card" id="dsScSample" tabindex="0" role="group"
+                     aria-label="SC 卡片位置，可拖动或用方向键移动">
                   <div class="ds-sc-bar"></div>
-                  <div class="ds-sc-head">观众 · ¥100</div>
-                  <div class="ds-sc-body">醒目留言（SC）卡片示例，较长内容会自动折行</div>
+                  <div class="ds-sc-content">
+                    <div class="ds-sc-head">观众 · ¥100</div>
+                    <div class="ds-sc-body">醒目留言（SC）卡片示例，较长内容会自动折行</div>
+                  </div>
+                  <div class="ds-sc-resize" id="dsScResize" tabindex="0" role="group"
+                       aria-label="SC 卡片缩放手柄：左右方向键调宽度，上下方向键调最小高度"
+                       title="拖动调整宽度与最小高度；方向键微调，Shift 步进 5%"></div>
                 </div>
                 <div class="ds-sc-plain" id="dsScPlain" hidden>【SC ¥100 观众】醒目留言降级样式示例</div>
                 <div class="ds-fixed-bottom" id="dsFixedBottom">底部固定弹幕示例</div>
@@ -1175,4 +1210,4 @@
 <!-- 脚本同样带 ?v=N 防缓存，改对应 js 后把 N 加一 -->
 <script src="/onboarding.js?v=15"></script>
 <script src="/pulse-strip.js?v=9"></script>
-<script src="/app.js?v=112"></script>
+<script src="/app.js?v=118"></script>
