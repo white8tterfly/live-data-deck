@@ -184,19 +184,40 @@ def _sec_to_ass_time(t: float) -> str:
     return f"{h}:{mi:02d}:{se:02d}.{cs:02d}"
 
 
+_ASS_MOVE_RE = re.compile(
+    r"\\move\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,"
+    r"\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)")
+
+
+def _shift_move_start(text: str, ratio: float) -> str:
+    """把滚动弹幕的起点移到切点时刻所在位置，终点与其余文本保持不变。
+
+    只处理不带 t1/t2 的四参数 \\move；带额外计时参数或坐标非法时不动，
+    避免误解 ASS 的相对运动时间。
+    """
+    m = _ASS_MOVE_RE.search(text)
+    if not m:
+        return text
+    try:
+        x1, y1, x2, y2 = (float(v) for v in m.groups())
+    except ValueError:
+        return text
+    x = x1 + (x2 - x1) * ratio
+    y = y1 + (y2 - y1) * ratio
+    replacement = f"\\move({x:.1f},{y:.1f},{m.group(3)},{m.group(4)})"
+    return text[:m.start()] + replacement + text[m.end():]
+
+
 def shift_ass(src: Path, dst: Path, offset: float) -> None:
     """把场次级时间轴的 ASS 平移为分段级（新时间 = 原时间 - offset）。
 
-    整行（Start/End 都早于 offset）的 Dialogue 丢弃；offset <= 0 直接复制。
-    用于第 N 段烧录时与源 FLV 的时间轴对齐。
+    整行（End 早于 offset）的 Dialogue 丢弃；offset <= 0 直接复制。跨越 offset
+    的滚动弹幕还要重算 \\move 起点，否则 Start 截到 0 后会从画面右侧重新入场。
+    用于第 N 段烧录和片段输入定位时与源视频的时间轴对齐。
     """
     if offset <= 0:
         shutil.copyfile(src, dst)
         return
-
-    def shift_field(field: str) -> float | None:
-        t = _ass_time_to_sec(field)
-        return None if t is None else t - offset
 
     out: list[str] = []
     with src.open("r", encoding="utf-8") as f:
@@ -207,18 +228,26 @@ def shift_ass(src: Path, dst: Path, offset: float) -> None:
             # Dialogue: Layer,Start,End,Style,...  （Start/End 为 H:MM:SS.cc）
             try:
                 fields = line.rstrip("\n").split(",", 9)
-                new_start = shift_field(fields[1])
-                new_end = shift_field(fields[2])
+                old_start = _ass_time_to_sec(fields[1])
+                old_end = _ass_time_to_sec(fields[2])
             except (IndexError, ValueError):
                 out.append(line)
                 continue
-            if new_start is None or new_end is None or new_end <= 0:
-                # 时间解析失败原样保留；整行早于偏移的丢弃
-                if new_start is None and new_end is None:
+            if old_start is None or old_end is None:
+                if old_start is None and old_end is None:
                     out.append(line)
                 continue
+            new_end = old_end - offset
+            if new_end <= 0:
+                continue
+            new_start = old_start - offset
+            text = fields[9]
+            if new_start < 0 and old_end > old_start:
+                ratio = (offset - old_start) / (old_end - old_start)
+                text = _shift_move_start(text, ratio)
             fields[1] = _sec_to_ass_time(max(0.0, new_start))
             fields[2] = _sec_to_ass_time(new_end)
+            fields[9] = text
             out.append(",".join(fields) + "\n")
     dst.write_text("".join(out), encoding="utf-8")
 

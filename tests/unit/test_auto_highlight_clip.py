@@ -309,6 +309,48 @@ def test_auto_clip_outputs_both_versions(tmp_path, monkeypatch):
     assert any("自动切片完成" in rec["msg"] for rec in bus.log_buffer)
 
 
+@pytest.mark.tc("TC-CLIPEP-B02")
+def test_auto_clip_uses_cross_point_position_fix(tmp_path, monkeypatch):
+    """自动弹幕切片走真实 shift_ass，切点前已入场的弹幕不会从右侧重启。"""
+    settings = Settings()
+    ended, vup = _prepare_session(tmp_path, settings)
+    settings.clip_auto_danmaku = True
+    settings.clip_dir_danmaku = str(tmp_path / "out_danmaku")
+    out_dir = settings.video_path() / vup
+    ass_path = out_dir / f"{BASE}.ass"
+    ass_path.write_text(
+        "[Script Info]\n"
+        "Dialogue: 0,0:01:38.00,0:01:47.00,Danmaku,,0,0,0,,"
+        r"{\an7\move(1920,100,-100,100)}跨点弹幕" + "\n",
+        encoding="utf-8")
+
+    monkeypatch.setattr(media_mod, "find_ffmpeg",
+                        lambda: {"path": "ffmpeg", "version": "test"})
+    monkeypatch.setattr(highlights_mod, "detect_highlights",
+                        lambda *a, **k: {"windows": [{
+                            "start_ts": 1735660900.0,
+                            "seek": {"part": f"{BASE}.flv",
+                                     "start_sec": 100.0, "end_sec": 160.0},
+                        }]})
+    captured = {}
+
+    def fake_burn(ff, src, ass, dst, *args):
+        captured["ass"] = ass.read_text(encoding="utf-8")
+        captured["start"] = args[3] if len(args) > 3 else None
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(b"mp4")
+        return {"file": dst.name, "size": 3}
+
+    monkeypatch.setattr(media_mod, "burn_subtitle", fake_burn)
+    bus = EventBus()
+    rt = RoomRuntime(room_id=1, vup=vup)
+    asyncio.run(vr_mod._auto_clip_session(rt, settings, bus, ended))
+
+    assert r"\move(1471.1,100.0,-100,100)" in captured["ass"]
+    assert "0:00:00.00,0:00:07.00" in captured["ass"]
+    assert not list((tmp_path / "out_danmaku").rglob("*.ass"))
+
+
 def test_auto_clip_only_clean_when_danmaku_off(tmp_path, monkeypatch):
     """只开无弹幕版时不产出 MP4。"""
     settings = Settings()

@@ -491,6 +491,47 @@ def test_cut_normal(client, manager, monkeypatch):
     assert body["file"] == f"{SESSION}.clip_10.flv"
 
 
+@pytest.mark.tc("TC-CLIPEP-I04")
+def test_cut_sub_uses_shifted_ass(client, manager, monkeypatch):
+    """手动保存弹幕版把修正过跨点位置的临时 ASS 交给烧录，并保留原 ASS。"""
+    from pathlib import Path
+
+    info = make_session(manager, ass=True)
+    ass_path = info["vdir"] / f"{SESSION}.ass"
+    original = (
+        "[Script Info]\n"
+        "Dialogue: 0,0:00:08.00,0:00:17.00,Danmaku,,0,0,0,,"
+        r"{\an7\move(1920,100,-100,100)}跨点弹幕" + "\n"
+    )
+    ass_path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(media_mod, "find_ffmpeg",
+                        lambda: {"path": "ff", "version": "x"})
+    captured = {}
+
+    def fake_burn(ff, src, use_ass, dst, duration_hint=None, cb=None,
+                  start_sec=None, duration_sec=None):
+        captured["text"] = use_ass.read_text(encoding="utf-8")
+        captured["tmp_path"] = Path(use_ass)
+        captured["start"] = start_sec
+        captured["duration"] = duration_sec
+        dst.write_bytes(b"mp4")
+        return {"file": dst.name, "size": 3}
+
+    monkeypatch.setattr(media_mod, "burn_subtitle", fake_burn)
+    r = client.post("/api/videos/cut-sub",
+                    json={"vup": VUP, "session": SESSION, "part": SEG,
+                          "start_sec": 10, "end_sec": 20})
+
+    assert r.status_code == 200
+    assert r.json()["file"] == f"{SESSION}.clip_10.danmaku.mp4"
+    assert captured["start"] == 10 and captured["duration"] == 10
+    assert "0:00:00.00,0:00:07.00" in captured["text"]
+    assert r"\move(1471.1,100.0,-100,100)" in captured["text"]
+    assert captured["tmp_path"] != ass_path
+    assert not captured["tmp_path"].exists()
+    assert ass_path.read_text(encoding="utf-8") == original
+
+
 # 重生成字幕
 
 def test_regenerate_ass_session_missing_404(client, manager, monkeypatch):
