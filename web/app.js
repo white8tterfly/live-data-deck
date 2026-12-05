@@ -3615,7 +3615,7 @@ $('#toggleSess').addEventListener('click', () => {
   const i = $('#setSess');
   const show = i.type === 'password';
   i.type = show ? 'text' : 'password';
-  $('#toggleSess').textContent = show ? '显示' : '隐藏';
+  $('#toggleSess').textContent = show ? '隐藏' : '显示';
 });
 
 /* SESSDATA 自动提取 */
@@ -3691,7 +3691,7 @@ async function qrStart() {
     $('#qrLoginRefresh').hidden = false;
   }
 }
-/* 每 1.8 秒查询一次扫码状态；成功后回填 SESSDATA 并延后关闭弹窗 */
+/* 每 1.8 秒查询一次扫码状态；成功后凭证已由后端保存，只刷新脱敏状态 */
 function qrPollLoop() {
   qrLogin.timer = setTimeout(async () => {
     if (qrLogin.dead || $('#qrLoginMask').hidden) return;
@@ -3716,14 +3716,22 @@ function qrPollLoop() {
     qrLogin.lastStatus = r.status;
     if (r.status === 'success') {
       qrStop();
-      qrSetStatus('✅ 扫码成功，SESSDATA 已自动填入', 'ok');
-      const inp = $('#setSess');
-      inp.value = r.sessdata;
-      inp.type = 'text';
-      $('#toggleSess').textContent = '隐藏';
-      setSettingsDirty(true);
-      setTimeout(qrClose, 1000);
-      toast('SESSDATA 已通过扫码填入，请点底部「保存设置」', 'ok');
+      qrSetStatus(escapeHtml(r.message || '✅ 扫码成功，登录凭证已由后端保存'),
+        r.env_override ? 'warn' : 'ok');
+      if (r.settings) {
+        state.settings = { ...state.settings, ...r.settings };
+        $('#sessTag').textContent = '已配置';
+        $('#sessTag').className = 'tag ok';
+        $('#setSess').value = '';
+        $('#setSess').type = 'password';
+        $('#toggleSess').textContent = '显示';
+        $('#setSess').placeholder = '已配置，留空保存则保持不变';
+      }
+      setTimeout(qrClose, r.env_override ? 5000 : 1000);
+      toast(r.env_override
+        ? '扫码凭证已保存，但环境变量 SESSDATA 仍在覆盖；请删除该变量后重启服务'
+        : '登录凭证已保存；页面上的其他未保存设置仍需点「保存全部设置」',
+      r.env_override ? 'warn' : 'ok', r.env_override ? 6500 : 4200);
       return;
     }
     if (r.status === 'scanned') {

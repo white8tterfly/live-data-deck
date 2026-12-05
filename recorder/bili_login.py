@@ -10,7 +10,7 @@
    确认了登录却仍取不到凭证时返回 error（而不是抛错），避免调用方继续轮询一个
    已被消费的二维码、把「已确认」误报成「已过期」。
 
-后端不持久化凭证：拿到 SESSDATA 后由前端填入，用户点「保存设置」才落盘。
+本模块只在内存中取得 SESSDATA；路由层立即交给设置存储，不再经浏览器回传。
 """
 from __future__ import annotations
 
@@ -39,6 +39,9 @@ _CODE_STATUS = {0: "success", 86090: "scanned", 86101: "waiting",
 class BiliLoginError(RuntimeError):
     """扫码登录流程出错（请求失败 / B 站返回异常 / 解析失败）。"""
 
+
+# crossDomain URL 带一次性 ticket，不能让 httpx 的 INFO 请求日志原样打到控制台或文件。
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 _session: httpx.Client | None = None
 
@@ -117,20 +120,28 @@ def poll_qr(qrcode_key: str) -> dict:
     }
 
 
+def _redact_sensitive(text: str) -> str:
+    """抹掉诊断文本里的登录票据，兼容 JSON、URL 查询串和 Cookie 头。"""
+    patterns = (
+        r"(?i)((?:SESSDATA|refresh_token|access_token|ticket|bili_jct)"
+        r"\"?\s*[=:]\s*\"?)[^&\"'\s,;}]+",
+        r"(?i)((?:set-cookie|cookie)\"?\s*:\s*\"?)[^\r\n]+",
+    )
+    for pattern in patterns:
+        text = re.sub(pattern, r"\1***", text)
+    return text
+
+
 def _log_unparsed_success(data: dict) -> None:
     """成功响应里找不到 SESSDATA 时留一条脱敏诊断，用于判断 B 站返回格式是否变了。
 
-    响应里除 SESSDATA 外还可能带 ticket、refresh_token 这类一次性凭证，
-    一并打码后再落日志，避免明文凭证留在日志文件里。
+    响应里还可能带 ticket、refresh_token 等一次性凭证；截断前先整体脱敏，
+    避免只覆盖已知字段名而漏掉 crossDomain 地址里的查询参数。
     """
     raw = json.dumps(data, ensure_ascii=False)
-    for pattern, repl in (
-            (r"(SESSDATA=)[^&\"']*", r"\1***"),
-            (r"(\"refresh_token\":\s*\")[^\"]*", r"\1***"),
-            (r"(ticket=)[^&\"']*", r"\1***")):
-        raw = re.sub(pattern, repl, raw)
     logging.getLogger("ldd.bili_login").warning(
-        "扫码登录已确认但未取到 SESSDATA，响应片段：%s", raw[:300])
+        "扫码登录已确认但未取到 SESSDATA，响应片段：%s",
+        _redact_sensitive(raw)[:300])
 
 
 def _obtain_sessdata(data: dict) -> str:
@@ -160,7 +171,8 @@ def _obtain_sessdata(data: dict) -> str:
     except httpx.HTTPError as e:
         # 跟随重定向失败也先别放弃：Set-Cookie 在跳转之前就已经落进罐里了
         logging.getLogger("ldd.bili_login").warning(
-            "访问 crossDomain 换取凭证失败：%s", e)
+            "访问 crossDomain 换取凭证失败：%s",
+            _redact_sensitive(str(e))[:300])
     return _sessdata_from_jar(client)
 
 

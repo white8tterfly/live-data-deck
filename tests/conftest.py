@@ -111,7 +111,7 @@ def client(manager) -> TestClient:
     from server.app import create_app
     app = create_app()
     app.state.mgr = manager
-    c = TestClient(app)
+    c = TestClient(app, base_url="http://127.0.0.1:8787")
     yield c
     c.close()
 

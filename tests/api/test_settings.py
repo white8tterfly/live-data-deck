@@ -6,6 +6,8 @@ monkeypatch 成替身，测试结束不产生任何外网请求。
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 import server.app as app_mod
@@ -164,7 +166,7 @@ def test_test_cookie_ok(client, monkeypatch):
 # 扫码登录
 
 @pytest.mark.tc("TC-SET-B03")
-def test_qrcode_generate_and_poll(client, monkeypatch):
+def test_qrcode_generate_and_poll(client, manager, monkeypatch):
     """patch generate_qr / poll_qr 后正常 200；替换成抛错时接口 502。"""
     monkeypatch.setattr(bili_login_mod, "generate_qr", lambda: {
         "qrcode_key": "KEY-1", "qr_image": "data:image/png;base64,AA=="})
@@ -173,10 +175,119 @@ def test_qrcode_generate_and_poll(client, monkeypatch):
     assert r.json()["qrcode_key"] == "KEY-1"
 
     monkeypatch.setattr(bili_login_mod, "poll_qr", lambda key: {
-        "status": "success", "sessdata": "S"})
+        "status": "success", "sessdata": "QR-SECRET-S"})
     r2 = client.get("/api/bili-qrcode/poll", params={"qrcode_key": "KEY-1"})
     assert r2.status_code == 200
     assert r2.json()["status"] == "success"
+    assert r2.json()["saved"] is True
+    assert r2.json()["settings"]["sessdata_set"] is True
+    assert "sessdata" not in r2.json()
+    assert "QR-SECRET-S" not in r2.text
+    assert manager.settings.sessdata == "QR-SECRET-S"
+
+
+@pytest.mark.tc("TC-SEC-I01")
+def test_qrcode_waiting_does_not_expose_credentials(client, monkeypatch):
+    """非成功状态原样返回 waiting / expired，不触发设置保存。"""
+    monkeypatch.setattr(bili_login_mod, "poll_qr", lambda key: {
+        "status": "waiting", "code": 86101, "message": ""})
+    r = client.get("/api/bili-qrcode/poll", params={"qrcode_key": "KEY-1"})
+    assert r.status_code == 200
+    assert r.json()["status"] == "waiting"
+    assert "sessdata" not in r.json()
+
+
+def test_qrcode_success_without_secret_returns_error(client, monkeypatch):
+    """poll 异常给出 success 却没有凭证时返回 error，不保存空值。"""
+    monkeypatch.setattr(bili_login_mod, "poll_qr",
+                        lambda key: {"status": "success"})
+    r = client.get("/api/bili-qrcode/poll", params={"qrcode_key": "KEY-1"})
+    assert r.status_code == 200
+    assert r.json()["status"] == "error"
+    assert client.put("/api/settings", json={"record_sc": True}).json()[
+        "sessdata_set"] is False
+
+
+def test_qrcode_success_restarts_running_room(client, manager, monkeypatch):
+    """扫码保存复用设置热更新：运行中的房间滚动重启，且只提交 sessdata。"""
+    monkeypatch.delenv("SESSDATA", raising=False)
+    client.post("/api/targets", json={"room_id": 5555})
+    client.post("/api/rooms/5555/start")
+    # 测试替身不创建 asyncio 任务；热更新按 tasks 枚举运行房间，这里登记占位。
+    manager.tasks[5555] = object()
+    calls = []
+    real_stop = manager.stop_room
+    real_start = manager.start_room
+
+    async def stop(room_id):
+        calls.append(("stop", room_id))
+        await real_stop(room_id)
+
+    async def start(room_id):
+        calls.append(("start", room_id))
+        await real_start(room_id)
+
+    monkeypatch.setattr(manager, "stop_room", stop)
+    monkeypatch.setattr(manager, "start_room", start)
+    monkeypatch.setattr(bili_login_mod, "poll_qr", lambda key: {
+        "status": "success", "sessdata": "QR-RESTART-SECRET"})
+    r = client.get("/api/bili-qrcode/poll", params={"qrcode_key": "KEY-1"})
+    assert r.status_code == 200
+    assert calls == [("stop", 5555), ("start", 5555)]
+
+
+def test_qrcode_env_override_is_reported(client, manager, monkeypatch):
+    """环境变量覆盖时仍保存扫码值，但明确提示它尚未成为运行时凭证。"""
+    monkeypatch.setenv("SESSDATA", "ENV-STILL-WINS")
+    monkeypatch.setattr(bili_login_mod, "poll_qr", lambda key: {
+        "status": "success", "sessdata": "QR-FILE-VALUE"})
+    r = client.get("/api/bili-qrcode/poll", params={"qrcode_key": "KEY-1"})
+    assert r.status_code == 200
+    assert r.json()["env_override"] is True
+    assert "仍优先" in r.json()["message"]
+    assert manager.settings.sessdata == "QR-FILE-VALUE"
+    assert manager.settings.effective_sessdata() == "ENV-STILL-WINS"
+    assert "ENV-STILL-WINS" not in r.text
+    assert "QR-FILE-VALUE" not in r.text
+
+
+def test_qrcode_save_failure_hides_exception(client, manager, monkeypatch):
+    """保存失败只回固定提示，不把凭证或底层路径带进响应。"""
+    monkeypatch.setattr(bili_login_mod, "poll_qr", lambda key: {
+        "status": "success", "sessdata": "QR-SAVE-FAIL-SECRET"})
+
+    async def fail(patch):
+        assert patch == {"sessdata": "QR-SAVE-FAIL-SECRET"}
+        raise OSError("C:\\private\\settings.json write failed")
+
+    monkeypatch.setattr(manager, "apply_settings", fail)
+    r = client.get("/api/bili-qrcode/poll", params={"qrcode_key": "KEY-1"})
+    assert r.status_code == 500
+    assert "QR-SAVE-FAIL-SECRET" not in r.text
+    assert "C:\\private" not in r.text
+
+
+def test_qrcode_redaction_covers_all_login_tickets(caplog):
+    """异常成功响应写日志前，各类票据和 Cookie 都必须打码。"""
+    text = ('https://passport.test/crossDomain?ticket=TICKET-SECRET'
+            '&refresh_token=REFRESH-SECRET '
+            'SESSDATA=SESS-SECRET; bili_jct=CSRF-SECRET '
+            'Cookie: SESSDATA=OTHER-SECRET; bili_jct=OTHER-CSRF '
+            + json.dumps({"SESSDATA": "JSON-SECRET",
+                          "ticket": "JSON-TICKET",
+                          "refresh_token": "JSON-REFRESH"}, ensure_ascii=False))
+    redacted = bili_login_mod._redact_sensitive(text)
+    for secret in ("TICKET-SECRET", "REFRESH-SECRET", "SESS-SECRET",
+                   "CSRF-SECRET", "OTHER-SECRET", "OTHER-CSRF",
+                   "JSON-SECRET", "JSON-TICKET", "JSON-REFRESH"):
+        assert secret not in redacted
+    assert "***" in redacted
+
+
+def test_qrcode_httpx_info_logs_disabled():
+    """httpx 不输出含 ticket 的请求 URL；warning 及以上仍可记录。"""
+    import logging
+    assert logging.getLogger("httpx").level >= logging.WARNING
 
 
 def test_qrcode_errors_502(client, monkeypatch):

@@ -1,10 +1,15 @@
 """配置持久化：config/settings.json + config/targets.json，.env 提供敏感默认值。
 
 所有写操作走「临时文件 + replace」原子落盘，避免写一半进程退出导致 JSON 损坏。
+Windows 上的 SESSDATA 与 AI Key 用当前用户的 DPAPI 加密；其它平台只尽量收紧文件权限。
 """
 from __future__ import annotations
 
+import base64
+import binascii
+import ctypes
 import json
+import logging
 import os
 import re
 import sys
@@ -12,7 +17,14 @@ import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
+if sys.platform == "win32":
+    from ctypes import wintypes
+
 from . import autostart
+
+_log = logging.getLogger("ldd.config")
+_SECRET_FIELDS = ("sessdata", "llm_api_key")
+_ENC_PREFIX = "dpapi:v1:"
 
 # 打包成绿色版（PyInstaller 冻结）后：
 #   ROOT_DIR      = exe 所在目录（可写，config/data/.env 都放这里，用户可见）
@@ -113,9 +125,101 @@ def validate_cared_key(key: str) -> str:
     raise ValueError("用户标识必须是纯数字 UID 或 16 位十六进制匿名 ID")
 
 
-def _atomic_write_json(path: Path, obj) -> None:
+if sys.platform == "win32":
+    class _DataBlob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD),
+                    ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    _crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _crypt32.CryptProtectData.argtypes = [
+        ctypes.POINTER(_DataBlob), wintypes.LPCWSTR,
+        ctypes.POINTER(_DataBlob), ctypes.c_void_p, ctypes.c_void_p,
+        wintypes.DWORD, ctypes.POINTER(_DataBlob)]
+    _crypt32.CryptProtectData.restype = wintypes.BOOL
+    _crypt32.CryptUnprotectData.argtypes = [
+        ctypes.POINTER(_DataBlob), ctypes.POINTER(wintypes.LPWSTR),
+        ctypes.POINTER(_DataBlob), ctypes.c_void_p, ctypes.c_void_p,
+        wintypes.DWORD, ctypes.POINTER(_DataBlob)]
+    _crypt32.CryptUnprotectData.restype = wintypes.BOOL
+    _kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    _kernel32.LocalFree.restype = ctypes.c_void_p
+
+    def _blob(data: bytes) -> tuple[_DataBlob, ctypes.Array]:
+        buf = ctypes.create_string_buffer(data)
+        return _DataBlob(len(data), ctypes.cast(
+            buf, ctypes.POINTER(ctypes.c_char))), buf
+
+    def _dpapi(data: bytes, decrypt: bool) -> bytes:
+        source, _keepalive = _blob(data)
+        out = _DataBlob()
+        if decrypt:
+            ok = _crypt32.CryptUnprotectData(
+                ctypes.byref(source), None, None, None, None, 0,
+                ctypes.byref(out))
+        else:
+            ok = _crypt32.CryptProtectData(
+                ctypes.byref(source), "Live Data Deck credential", None,
+                None, None, 0, ctypes.byref(out))
+        if not ok:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return ctypes.string_at(out.pbData, out.cbData)
+        finally:
+            _kernel32.LocalFree(out.pbData)
+
+
+def _encrypt_secret(value: str) -> str:
+    """加密单个凭证；系统接口不可用时保留明文，不能因此挡住全部设置保存。"""
+    if not value or sys.platform != "win32":
+        return value
+    try:
+        return _ENC_PREFIX + base64.b64encode(
+            _dpapi(value.encode("utf-8"), False)).decode("ascii")
+    except (OSError, ValueError, AttributeError) as e:
+        _log.warning("Windows 凭证加密不可用，本次仍按明文保存：%s",
+                     type(e).__name__)
+        return value
+
+
+def _decrypt_secret(value: str, field: str) -> str:
+    """解密配置中的凭证；旧明文原样返回，损坏或跨用户密文按未配置处理。"""
+    if not value.startswith(_ENC_PREFIX):
+        return value
+    if sys.platform != "win32":
+        _log.warning("%s 使用 Windows 加密，当前系统无法解密；请重新填写", field)
+        return ""
+    try:
+        raw = base64.b64decode(value[len(_ENC_PREFIX):], validate=True)
+        return _dpapi(raw, True).decode("utf-8")
+    except (OSError, ValueError, UnicodeError, binascii.Error) as e:
+        _log.warning("%s 无法解密（%s），按未配置处理；请重新填写",
+                     field, type(e).__name__)
+        return ""
+
+
+def _restrict_private_file(path: Path) -> None:
+    """尽量把设置文件限制为当前用户可读写；失败只告警，不影响配置落盘。
+
+    Windows 的凭证本身已由 DPAPI 加密，这里不再依赖不同系统语言下的 icacls 输出。
+    """
+    try:
+        if sys.platform != "win32":
+            os.chmod(path, 0o600)
+    except OSError as e:
+        _log.warning("无法收紧设置文件权限：%s", e)
+
+
+def _atomic_write_json(path: Path, obj, *, private: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
+    tmp.touch(exist_ok=True)
+    if private:
+        # 先收紧临时文件再写入，避免 POSIX 下明文在 replace 前短暂可被同机用户读取。
+        try:
+            _restrict_private_file(tmp)
+        except OSError as e:
+            _log.warning("无法收紧设置临时文件权限：%s", type(e).__name__)
     tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2),
                    encoding="utf-8")
     tmp.replace(path)
@@ -350,11 +454,12 @@ class SettingsStore:
                     "added_at": float(item.get("added_at") or time.time()),
                 })
             kwargs["cared_users"] = cleaned
+        for secret_field in _SECRET_FIELDS:
+            value = kwargs.get(secret_field)
+            if isinstance(value, str):
+                kwargs[secret_field] = _decrypt_secret(value, secret_field)
         s = Settings(**kwargs)
-        # .env / 环境变量只覆盖凭证类，不写回 settings.json
-        env_sess = os.environ.get("SESSDATA", "").strip()
-        if env_sess:
-            s.sessdata = env_sess
+        # SESSDATA 环境变量由 effective_sessdata() 优先读取，不复制进文件。
         env_salt = os.environ.get("DANMAKU_ANON_SALT", "").strip()
         if env_salt:
             s.anon_salt = env_salt
@@ -470,8 +575,13 @@ class SettingsStore:
         return s
 
     def save(self) -> None:
-        """把当前设置原子写入 settings.json。"""
-        _atomic_write_json(SETTINGS_FILE, asdict(self.settings))
+        """把当前设置原子写入 settings.json，凭证在序列化副本中加密。"""
+        data = asdict(self.settings)
+        for secret_field in _SECRET_FIELDS:
+            value = data.get(secret_field)
+            if isinstance(value, str):
+                data[secret_field] = _encrypt_secret(value)
+        _atomic_write_json(SETTINGS_FILE, data, private=True)
 
     # 关心用户名单
     def list_cared(self) -> list[dict]:

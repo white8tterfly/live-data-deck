@@ -10,18 +10,21 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from recorder import __version__ as app_version
@@ -106,7 +109,107 @@ def _reveal_in_os(target: Path) -> None:
         subprocess.Popen(["xdg-open", str(target.parent if target.is_file() else target)])
 
 
-def create_app() -> FastAPI:
+def _authority(value: str, *, origin: bool = False):
+    """解析 Host / Origin；返回 (主机名, 端口)，畸形端口或用户信息视为无效。"""
+    text = (value or "").strip()
+    if not text:
+        return "", None
+    try:
+        parsed = urlsplit(text if origin else "//" + text)
+        if parsed.username is not None or parsed.password is not None:
+            return "", None
+        if not origin and (parsed.path or parsed.query or parsed.fragment):
+            return "", None
+        hostname = (parsed.hostname or "").rstrip(".").lower()
+        return hostname, parsed.port
+    except ValueError:
+        return "", None
+
+
+def _hostname(value: str) -> str:
+    """从 Host / Origin / 环境变量条目中取小写主机名。"""
+    return _authority(value, origin="://" in value)[0]
+
+
+def _allowed_hosts(access_host: str) -> set[str]:
+    """本机模式只认回环；监听局域网时额外接受私网 IP 和本机主机名。"""
+    allowed = {"localhost", "127.0.0.1", "::1"}
+    if access_host not in ("127.0.0.1", "::1", "localhost", "0.0.0.0", "::"):
+        allowed.add(_hostname(access_host))
+    if access_host not in ("127.0.0.1", "::1", "localhost"):
+        allowed.add(socket.gethostname().lower().rstrip("."))
+        try:
+            allowed.add(socket.getfqdn().lower().rstrip("."))
+        except OSError:
+            pass
+    extra = os.environ.get("LDD_ALLOWED_HOSTS", "")
+    allowed.update(_hostname(item) for item in extra.split(",") if item.strip())
+    allowed.discard("")
+    return allowed
+
+
+def _host_allowed(host_header: str, access_host: str, allowed: set[str]) -> bool:
+    hostname = _hostname(host_header)
+    if not hostname:
+        return False
+    if hostname in allowed:
+        return True
+    if access_host in ("127.0.0.1", "::1", "localhost"):
+        return False
+    try:
+        return ipaddress.ip_address(hostname).is_private
+    except ValueError:
+        return False
+
+
+def _origin_allowed(origin: str, host_header: str) -> bool:
+    """浏览器 Origin 与当前 Host 同源才放行；无 Origin 的命令行调用不受限。"""
+    if not origin or origin.lower() == "null":
+        return not origin
+    try:
+        parsed_origin = urlsplit(origin)
+    except ValueError:
+        return False
+    if parsed_origin.scheme not in ("http", "https"):
+        return False
+    origin_host, origin_port = _authority(origin, origin=True)
+    host_name, host_port = _authority(host_header)
+    if not origin_host or not host_name or origin_host != host_name:
+        return False
+    default_port = 443 if parsed_origin.scheme == "https" else 80
+    return ((origin_port or default_port)
+            == (host_port or default_port))
+
+
+def _install_access_guard(app: FastAPI, access_host: str) -> set[str]:
+    """拦掉异常 Host 和跨源请求，降低 DNS rebinding / 恶意网页调用本机接口的风险。"""
+    allowed = _allowed_hosts(access_host)
+
+    @app.middleware("http")
+    async def access_guard(request, call_next):
+        host = request.headers.get("host", "")
+        if not _host_allowed(host, access_host, allowed):
+            return JSONResponse({"detail": "非法 Host"}, status_code=400)
+        origin = request.headers.get("origin", "")
+        if origin and not _origin_allowed(origin, host):
+            return JSONResponse({"detail": "跨站请求已拒绝"}, status_code=403)
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    return allowed
+
+
+def _ws_allowed(ws: WebSocket, access_host: str, allowed: set[str]) -> bool:
+    host = ws.headers.get("host", "")
+    origin = ws.headers.get("origin", "")
+    return (_host_allowed(host, access_host, allowed)
+            and (not origin or _origin_allowed(origin, host)))
+
+
+def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
         mgr = RecorderManager()
@@ -133,6 +236,7 @@ def create_app() -> FastAPI:
             await mgr.shutdown()
 
     app = FastAPI(title="B站直播弹幕录制器", version=app_version, lifespan=lifespan)
+    ws_allowed_hosts = _install_access_guard(app, access_host)
     boot_id = uuid.uuid4().hex
 
     def mgr() -> RecorderManager:
@@ -210,10 +314,10 @@ def create_app() -> FastAPI:
             return {"ok": False, "message": "未填写 SESSDATA"}
         return await asyncio.to_thread(verify_sessdata, sessdata)
 
-    # B 站扫码登录（半自动获取 SESSDATA）
+    # B 站扫码登录：凭证只在服务端流转，确认后直接保存，不回传浏览器
     @app.post("/api/bili-qrcode/generate")
     async def bili_qr_generate():
-        """生成登录二维码；B 站接口异常时 502。扫码得到的凭证不持久化。"""
+        """生成登录二维码；B 站接口异常时 502。"""
         try:
             return await asyncio.to_thread(bili_login_mod.generate_qr)
         except bili_login_mod.BiliLoginError as e:
@@ -221,11 +325,32 @@ def create_app() -> FastAPI:
 
     @app.get("/api/bili-qrcode/poll")
     async def bili_qr_poll(qrcode_key: str):
-        """轮询扫码状态，扫码成功后一并带回 SESSDATA；B 站接口异常时 502。"""
+        """轮询扫码状态；成功时后端立即保存凭证，响应只含状态与脱敏设置。"""
         try:
-            return await asyncio.to_thread(bili_login_mod.poll_qr, qrcode_key)
+            result = await asyncio.to_thread(bili_login_mod.poll_qr, qrcode_key)
         except bili_login_mod.BiliLoginError as e:
             raise HTTPException(status_code=502, detail=str(e))
+        if result.get("status") != "success":
+            return result
+        sessdata = str(result.pop("sessdata", "") or "")
+        if not sessdata:
+            return {"status": "error",
+                    "message": "已确认登录但未取到 SESSDATA，请刷新二维码重试"}
+        try:
+            saved = await mgr().apply_settings({"sessdata": sessdata})
+        except (OSError, ValueError) as e:
+            raise HTTPException(
+                status_code=500,
+                detail=f"登录凭证保存失败：{type(e).__name__}，请检查配置目录后重试")
+        finally:
+            sessdata = ""
+        env_override = bool(os.environ.get("SESSDATA", "").strip())
+        return {"status": "success", "saved": True,
+                "env_override": env_override,
+                "message": ("扫码凭证已写入设置，但 .env / 环境变量 SESSDATA "
+                            "仍优先，请删除该变量后重启服务才能使用新凭证"
+                            if env_override else "扫码成功，登录凭证已保存"),
+                "settings": saved.public_dict()}
 
     @app.post("/api/settings/test-llm")
     async def test_llm(body: LlmTestIn):
@@ -1725,7 +1850,10 @@ def create_app() -> FastAPI:
     @app.websocket("/api/ws")
     async def ws_push(ws: WebSocket):
         """实时推送通道：接入后先发一份快照加最近 100 条日志，之后持续推事件；
-        断连时注销订阅。"""
+        断连时注销订阅。非法 Host / 跨源连接在 accept 前拒绝。"""
+        if not _ws_allowed(ws, access_host, ws_allowed_hosts):
+            await ws.close(code=1008)
+            return
         await ws.accept()
         q = mgr().bus.subscribe()
         try:

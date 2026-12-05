@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>直播数据舱 · B站直播全数据录制与分析</title>
 <!-- 静态资源带 ?v=N 防缓存版本号：改动对应文件后把 N 加一，浏览器才会加载新版本 -->
-<link rel="stylesheet" href="/styles.css?v=79">
+<link rel="stylesheet" href="/styles.css?v=80">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23fb7299'/%3E%3Cstop offset='1' stop-color='%236fa8c4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='48' height='48' rx='12' fill='url(%23g)'/%3E%3Cg fill='%23fff'%3E%3Ccircle cx='14.1' cy='24' r='3.7'/%3E%3Crect x='21.1' y='17.9' width='4' height='12.2' rx='2' fill-opacity='.9'/%3E%3Crect x='27.5' y='12.8' width='4' height='22.4' rx='2'/%3E%3Crect x='33.9' y='20.5' width='4' height='7' rx='2' fill-opacity='.72'/%3E%3C/g%3E%3C/svg%3E">
 <script>
 /* 主题尽早生效，避免日间模式下先闪一屏深色 */
@@ -423,7 +423,7 @@
               <ol class="guide-steps">
                 <li>点击上方 <b>📱 扫码获取</b>，弹出二维码；</li>
                 <li>打开手机上的 <b>哔哩哔哩 App</b> → 左上角菜单 → 右上角扫一扫，扫码并在手机上点确认登录；</li>
-                <li>电脑端自动填好 SESSDATA，点页面底部 <b>保存设置</b> 即可，无需 F12。</li>
+                <li>电脑端确认后由后端直接保存，无需再点底部保存，也不会把 SESSDATA 回填到网页；无需 F12。</li>
               </ol>
               <div class="guide-head">方式二：手动从浏览器复制（扫码不可用时）</div>
               <ol class="guide-steps" start="1">
@@ -431,7 +431,8 @@
                 <li>按 <kbd>F12</kbd> 打开开发者工具，切到 <b>Application</b>（应用）选项卡 → 在左侧展开 <b>Cookies</b> → <b>单击</b>列表里的 <code>https://live.bilibili.com</code> 这一项（它是 Cookie 的域名分组，不是网址，无需打开）</li>
                 <li>在右侧 Cookie 列表找到 <code>SESSDATA</code>，双击复制它的 <b>Value</b> 值，粘贴到上方输入框并保存（也可以把整段 Cookie 直接粘进输入框，会自动提取）</li>
               </ol>
-              <div class="guide-lock">凭证仅保存在本机 <code>config/settings.json</code>，不会上传任何服务器；在 B 站退出登录或改密会使其失效，重新复制一次即可。</div>
+              <div class="guide-lock">凭证仅保存在本机 <code>config/settings.json</code>，Windows 下按当前系统用户加密，不会下发浏览器或上传任何服务器；在 B 站退出登录或改密会使其失效，重新扫码或复制一次即可。</div>
+              <div class="guide-warning">只在官方发布版或自行审计构建的版本中登录主账号。恶意改版可以在保存前复制凭证，本地加密无法防止这种情况；试用不明修改版请使用小号或游客模式。</div>
             </div>
           </div>
           <div class="form-row">
@@ -975,7 +976,8 @@
       <div class="qr-actions">
         <button class="btn btn-sm" id="qrLoginRefresh" type="button" hidden>刷新二维码</button>
       </div>
-      <div class="qr-note">扫码仅用于登录 B 站网页版并读取 SESSDATA，凭证只保存在本机，不会上传第三方；拿到后记得点页面底部「保存设置」。</div>
+      <div class="qr-note">扫码仅用于登录 B 站网页版，确认后 SESSDATA 由本机后端直接加密保存，不回填网页、不随轮询响应返回。其他未保存设置不会被一并提交。</div>
+      <div class="qr-note qr-warning">请只在可信版本中扫码。恶意二改客户端仍可能复制登录凭证，本项目的本地防护无法阻止这种行为；不明版本请使用小号或游客模式。</div>
     </div>
   </div>
 </div>
@@ -1173,4 +1175,4 @@
 <!-- 脚本同样带 ?v=N 防缓存，改对应 js 后把 N 加一 -->
 <script src="/onboarding.js?v=15"></script>
 <script src="/pulse-strip.js?v=9"></script>
-<script src="/app.js?v=109"></script>
+<script src="/app.js?v=112"></script>
