@@ -114,6 +114,153 @@ def test_schedule_auto_clip_skips_when_both_off(monkeypatch):
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize("latest_on", [True, False])
+def test_video_supervise_uses_latest_clip_settings_on_live_end(
+        monkeypatch, latest_on):
+    """下播调度按 provider 的最新开关执行，而不是录制启动时的相反快照。"""
+    import types
+
+    rt = RoomRuntime(room_id=1, vup="主播甲")
+    rt.record_video = True
+    snapshot = Settings()
+    snapshot.clip_auto_clean = not latest_on
+    latest = Settings()
+    latest.clip_auto_clean = latest_on
+    latest.clip_dir_clean = "D:/new-clean"
+    bus = EventBus()
+    seen = []
+    session = types.SimpleNamespace(
+        title="测试", live_status=1, refresh_info=lambda: None)
+
+    async def fake_run_one(*_args):
+        await asyncio.sleep(0.01)
+        session.live_status = 0
+        return {"reason": "live_end", "base": BASE, "jsonl": f"{BASE}.jsonl"}
+
+    async def fake_analyze(*_args):
+        return None
+
+    async def fake_clip(_rt, s, _bus, ended):
+        seen.append((s, ended))
+
+    monkeypatch.setattr(vr_mod, "_run_one_session", fake_run_one)
+    monkeypatch.setattr(vr_mod, "_auto_analyze_session", fake_analyze)
+    monkeypatch.setattr(vr_mod, "_auto_clip_session", fake_clip)
+
+    async def scenario():
+        vr_mod._bg_clips.clear()
+        task = asyncio.create_task(vr_mod.video_supervise(
+            rt, session, snapshot, bus, global_on=lambda: True,
+            title_keywords=lambda: "", settings_provider=lambda: latest))
+        for _ in range(50):
+            if seen:
+                break
+            await asyncio.sleep(0.01)
+        if not latest_on:
+            await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await vr_mod.drain_auto_clips(timeout=1)
+
+    asyncio.run(scenario())
+    if latest_on:
+        assert seen and seen[0][0] is latest
+        assert seen[0][0].clip_dir_clean == "D:/new-clean"
+    else:
+        assert seen == []
+
+
+def test_video_supervise_snapshot_without_provider(monkeypatch):
+    """未传 provider 时继续使用启动快照，保持 CLI 与旧调用兼容。"""
+    import types
+
+    rt = RoomRuntime(room_id=1, vup="主播甲")
+    rt.record_video = True
+    snapshot = Settings()
+    snapshot.clip_auto_clean = True
+    bus = EventBus()
+    seen = []
+    session = types.SimpleNamespace(
+        title="测试", live_status=1, refresh_info=lambda: None)
+
+    async def fake_run_one(*_args):
+        await asyncio.sleep(0.01)
+        session.live_status = 0
+        return {"reason": "live_end", "base": BASE}
+
+    async def fake_clip(_rt, s, _bus, ended):
+        seen.append(s)
+
+    monkeypatch.setattr(vr_mod, "_run_one_session", fake_run_one)
+    monkeypatch.setattr(vr_mod, "_auto_clip_session", fake_clip)
+
+    async def scenario():
+        task = asyncio.create_task(vr_mod.video_supervise(
+            rt, session, snapshot, bus, global_on=lambda: True,
+            title_keywords=lambda: ""))
+        for _ in range(50):
+            if seen:
+                break
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert seen == [snapshot]
+
+
+def test_drain_auto_clips_empty_set():
+    """没有后台切片时立即返回成功。"""
+    async def scenario():
+        vr_mod._bg_clips.clear()
+        assert await vr_mod.drain_auto_clips(timeout=0.01) is True
+
+    asyncio.run(scenario())
+
+
+def test_drain_auto_clips_waits_and_consumes_exception():
+    """正常任务会被等待；异常任务不会在关闭时重复抛出。"""
+    async def scenario():
+        vr_mod._bg_clips.clear()
+        finished = []
+
+        async def ok_job():
+            await asyncio.sleep(0.01)
+            finished.append(True)
+
+        async def bad_job():
+            raise RuntimeError("clip failed")
+
+        tasks = [asyncio.create_task(ok_job()),
+                 asyncio.create_task(bad_job())]
+        vr_mod._bg_clips.update(tasks)
+        assert await vr_mod.drain_auto_clips(timeout=1) is True
+        assert finished == [True]
+        vr_mod._bg_clips.clear()
+
+    asyncio.run(scenario())
+
+
+def test_drain_auto_clips_timeout_logs_warning():
+    """超时返回 False 并写 warning，不抛 TimeoutError，也不取消任务。"""
+    async def scenario():
+        vr_mod._bg_clips.clear()
+        bus = EventBus()
+        task = asyncio.create_task(asyncio.sleep(10))
+        vr_mod._bg_clips.add(task)
+        assert await vr_mod.drain_auto_clips(bus, timeout=0.01) is False
+        assert any("仍有 1 个自动切片任务" in rec["msg"]
+                   for rec in bus.log_buffer)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        vr_mod._bg_clips.clear()
+
+    asyncio.run(scenario())
+
+
 def test_auto_clip_outputs_both_versions(tmp_path, monkeypatch):
     """开关开启时按窗口产出无弹幕 FLV 与弹幕烧录 MP4，命名含场次与窗口序号。"""
     settings = Settings()

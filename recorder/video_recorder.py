@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import random
 import re
@@ -30,6 +31,7 @@ import httpx
 from . import flv_meta, media, protocol as P
 from .config import VIDEO_QN_LABELS, Settings
 from .events import EventBus
+from .filters import title_allowed
 from .models import RoomRuntime
 from .session import LiveRoomSession
 
@@ -51,6 +53,7 @@ FLV_MAGIC = b"FLV\x01"
 
 # 自动切片后台任务集合：持有引用防止被事件循环回收
 _bg_clips: set[asyncio.Task] = set()
+AUTO_CLIP_DRAIN_TIMEOUT_SEC = 1800
 
 
 class DiskLowError(RuntimeError):
@@ -105,23 +108,35 @@ def _eff_auto_analyze(rt: RoomRuntime, settings: Settings) -> bool:
 
 async def video_supervise(rt: RoomRuntime, session: LiveRoomSession,
                           settings: Settings, bus: EventBus,
-                          global_on: Callable[[], bool] | None = None) -> None:
+                          global_on: Callable[[], bool] | None = None,
+                          title_keywords: Callable[[], str] | None = None,
+                          settings_provider: Callable[[], Settings] | None = None
+                          ) -> None:
     """视频录制监督协程：等开关齐备→等开播→录一场→下播收尾，循环至任务被取消。
 
     全局开关经 global_on() 实时读取（设置页切换无需重启任务）；房间开关
     rt.record_video 同样可运行中动态切换。两个开关都打开且主播正在直播时，
     最迟 2s 内起录；未开播则零额外请求地等待，开播后自动起录。
+    title_keywords() 返回标题关键词原文，未命中的场次与未开播一样等待，
+    不取流不落盘；已开始的场次中途改标题不受影响。
     """
     if global_on is None:  # 未提供实时读取时回退任务快照语义
         global_on = lambda: settings.video_enabled
+
+    def _title_ok() -> bool:
+        raw = (title_keywords() if title_keywords is not None
+               else settings.title_include_keywords)
+        return title_allowed(session.title, raw)
+
     poll_sec = max(10, settings.offline_poll_sec)
     try:
         while True:
             # 门控 1：等两个开关齐备（纯本地状态，睡眠零网络请求）
             while not rt.record_video or not global_on():
                 await asyncio.sleep(2)
-            # 门控 2：开关齐备后才轮询开播状态（避免未开视频的房间白白发请求）
-            while session.live_status != 1:
+            # 门控 2：开关齐备后才轮询开播状态（避免未开视频的房间白白发请求）；
+            # 已开播但标题未命中关键词时同样等待，命中后才取流
+            while session.live_status != 1 or not _title_ok():
                 await asyncio.sleep(poll_sec)
                 try:
                     await asyncio.to_thread(session.refresh_info)
@@ -134,7 +149,10 @@ async def video_supervise(rt: RoomRuntime, session: LiveRoomSession,
                 ended = await _run_one_session(rt, session, settings, bus)
                 # 正常下播：自动切片以后台任务执行，不阻塞后续开播检测
                 if ended and ended.get("reason") == "live_end":
-                    _schedule_auto_clip(rt, settings, bus, ended)
+                    # 切片常在下播后才配置；用最新已保存设置，避免录制启动快照吞掉开关变更
+                    clip_settings = (settings_provider() if settings_provider
+                                     else settings)
+                    _schedule_auto_clip(rt, clip_settings, bus, ended)
                     # AI 自动解读按原有开关独立触发（支持房间级覆盖）
                     if (_eff_auto_analyze(rt, settings)
                             and settings.llm_ready()):
@@ -198,6 +216,32 @@ def _schedule_auto_clip(rt: RoomRuntime, settings: Settings,
     task = asyncio.create_task(_auto_clip_session(rt, settings, bus, ended))
     _bg_clips.add(task)
     task.add_done_callback(_bg_clips.discard)
+
+
+async def drain_auto_clips(bus: EventBus | None = None,
+                           timeout: float = AUTO_CLIP_DRAIN_TIMEOUT_SEC) -> bool:
+    """等待已调度的切片任务结束；超时只告警，不阻断服务关闭。
+
+    返回 True 表示全部结束，False 表示仍有任务未完成。调用前应先停掉房间监督，
+    避免等待期间又有新任务加入。任务自身的异常已在切片流程内按窗口处理，
+    这里只消费异常，防止关闭时出现未取回溯异常。
+    """
+    tasks = list(_bg_clips)
+    pending = [t for t in tasks if not t.done()]
+    if pending:
+        _, still = await asyncio.wait(pending, timeout=max(0.0, timeout))
+    else:
+        still = set()
+    for task in tasks:
+        if task.done() and not task.cancelled():
+            with contextlib.suppress(Exception):
+                task.exception()
+    if still:
+        msg = f"仍有 {len(still)} 个自动切片任务未结束，服务将继续退出"
+        if bus is not None:
+            bus.log("warning", msg)
+        return False
+    return True
 
 
 def _part_start_ts(meta: dict, part: str) -> float | None:

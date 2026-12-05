@@ -13,10 +13,12 @@ from __future__ import annotations
 import argparse
 import ctypes
 import os
+import subprocess
 import sys
 import threading
 import time
 import webbrowser
+from pathlib import Path
 
 import uvicorn
 from starlette.responses import JSONResponse
@@ -336,8 +338,90 @@ def _register_shutdown_route(app, endpoint) -> None:
     routes.insert(index, Route("/api/shutdown", endpoint, methods=["POST"]))
 
 
+def _program_prefix() -> list[str]:
+    """重启后的程序入口；源码运行保留当前入口脚本，绿色版直接启动 exe。"""
+    if getattr(sys, "frozen", False):
+        return [str(sys.executable)]
+    entry = Path(sys.argv[0]).resolve() if sys.argv and sys.argv[0] else None
+    if entry is None or not entry.is_file():
+        entry = Path(__file__).resolve()
+    return [str(sys.executable), str(entry)]
+
+
+def _restart_command(pid: int, host: str, port: int) -> list[str]:
+    args = _program_prefix()
+    args.extend(["--restart-helper", str(pid),
+                 "--host", host, "--port", str(port)])
+    return args
+
+
+def _spawn_restart_helper(pid: int, host: str, port: int) -> None:
+    """启动活过旧进程的守护进程；禁止脱离作业时退回普通隐藏子进程。"""
+    command = _restart_command(pid, host, port)
+    cwd = os.getcwd()
+    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    attempts = [no_window | 0x01000000, no_window] if os.name == "nt" else [0]
+    last_error: OSError | None = None
+    for flags in attempts:
+        try:
+            subprocess.Popen(command, cwd=cwd, close_fds=True,
+                             creationflags=flags)
+            return
+        except OSError as e:
+            last_error = e
+    raise RuntimeError(f"无法启动重启辅助进程：{last_error}") from last_error
+
+
+def _wait_for_process_exit(pid: int, timeout: float = 3600.0) -> bool:
+    """等待旧 PID 退出；已经不存在可以继续，超时或无权访问则取消重启。"""
+    if pid <= 0 or pid == os.getpid():
+        return False
+    if os.name == "nt":
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_bool, ctypes.c_uint32]
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k32.WaitForSingleObject.restype = ctypes.c_uint32
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_bool
+        handle = k32.OpenProcess(0x00100000, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == 87
+        try:
+            return k32.WaitForSingleObject(handle, int(timeout * 1000)) == 0
+        finally:
+            k32.CloseHandle(handle)
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        time.sleep(0.5)
+    return False
+
+
+def _run_restart_helper(pid: int, host: str, port: int) -> int:
+    """等旧服务退出后，以原工作目录启动新实例，且不再自动打开浏览器。"""
+    if not _wait_for_process_exit(pid):
+        print(f"重启取消：等待进程 {pid} 退出超时或无权访问", file=sys.stderr)
+        return 1
+    command = _program_prefix()
+    command.extend(["--host", host, "--port", str(port), "--no-browser"])
+    try:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        subprocess.Popen(command, cwd=os.getcwd(), close_fds=True,
+                         creationflags=flags if os.name == "nt" else 0)
+        return 0
+    except OSError as e:
+        print(f"重启失败：无法启动 {command!r}：{e}", file=sys.stderr)
+        return 1
+
+
 def main() -> None:
-    """解析命令行参数，拉起 uvicorn，按需延时自动开浏览器。"""
     # 必须在任何窗口创建之前设置，托盘菜单才会按原生分辨率绘制
     _enable_dpi_awareness()
 
@@ -345,7 +429,13 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--no-browser", action="store_true", dest="no_browser")
+    parser.add_argument("--restart-helper", type=int, default=0,
+                        help=argparse.SUPPRESS)
     args = parser.parse_args()
+
+    if args.restart_helper:
+        raise SystemExit(_run_restart_helper(
+            args.restart_helper, args.host, args.port))
 
     url = f"http://{args.host}:{args.port}/"
     if not args.no_browser:
@@ -359,11 +449,7 @@ def main() -> None:
         app, host=args.host, port=args.port, log_level="warning"))
 
     def request_shutdown() -> None:
-        """优雅停机：先摘托盘图标，再延迟置 uvicorn 的 should_exit。
-
-        延迟是为了让当前这次 HTTP 响应先发回浏览器；置位后 uvicorn 停掉监听、跑完
-        lifespan 的关闭分支（mgr.shutdown 收尾各房间录制）。绝不能换成 os._exit 之类硬杀。
-        """
+        """延迟置停止标志，让当前 HTTP 响应先发回浏览器。"""
         _remove_tray_icon()
         threading.Timer(0.4, lambda: setattr(server, "should_exit", True)).start()
 
@@ -372,9 +458,14 @@ def main() -> None:
         request_shutdown()
         return JSONResponse({"ok": True})
 
+    def request_restart() -> None:
+        """守护进程创建成功后，走与退出相同的优雅停机。"""
+        _spawn_restart_helper(os.getpid(), args.host, args.port)
+        request_shutdown()
+
     _register_shutdown_route(app, shutdown_endpoint)
-    # 在线升级需要先停掉服务再由外部脚本替换文件，把同一个优雅停机回调交给接口层
     app.state.request_shutdown = request_shutdown
+    app.state.request_restart = request_restart
 
     if getattr(sys, "frozen", False):
         threading.Thread(target=_hide_console_when_started,

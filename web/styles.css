@@ -454,15 +454,21 @@ body {
 .upd-notes-body a { color: var(--primary-hi); }
 .upd-notes-body hr { margin: 10px 0; border: 0; border-top: 1px solid var(--border-soft); }
 
-/* 侧栏底部的退出入口：平时低调，悬停才转警示色（控制台隐藏后这是唯一的停机入口） */
+/* 重启与退出：平时低调，退出悬停转警示色；重启使用主题主色 */
+.foot-actions {
+  margin-left: auto; display: flex; align-items: center; gap: 6px;
+}
 .foot-quit {
-  margin-left: auto; padding: 2px 8px; border-radius: 6px;
+  padding: 2px 7px; border-radius: 6px;
   font-family: inherit; font-size: 12px; line-height: 1.4;
   color: var(--text-3); background: transparent;
   border: 1px solid var(--border-soft); cursor: pointer;
+  white-space: nowrap;
   transition: color .15s, border-color .15s;
 }
-.foot-quit:hover { color: var(--danger); border-color: var(--danger); }
+#btnRestart:hover { color: var(--primary-hi); border-color: var(--primary); }
+#btnShutdown:hover { color: var(--danger); border-color: var(--danger); }
+.foot-quit:disabled { opacity: .55; cursor: wait; }
 
 /* 主区域 */
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
@@ -1163,6 +1169,8 @@ input[type="checkbox"]:checked::after { transform: translateX(16px); background:
 .form-row label { display: block; font-size: 13px; color: var(--text-2); margin-bottom: 7px; }
 /* 战报目录与执行脚本的路径较长，输入框占满整行便于核对 */
 #setReportDir, #setReportHook { width: 100%; }
+/* 标题关键词可多行输入，纵向可拉伸 */
+#setTitleKeywords { width: 100%; min-height: 58px; resize: vertical; line-height: 1.5; }
 .input-with-action { display: flex; gap: 8px; }
 .input-with-action .input { flex: 1; }
 .hint { font-size: 12px; color: var(--text-3); margin-top: 7px; line-height: 1.6; }
@@ -1177,6 +1185,11 @@ input[type="checkbox"]:checked::after { transform: translateX(16px); background:
   color: var(--primary-hi); background: var(--primary-lo);
   text-decoration: underline; text-underline-offset: 3px;
 }
+.eff-path:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.hint code.eff-path { overflow-wrap: anywhere; }
 .tag {
   font-size: 11px; font-weight: 600; padding: 2px 9px; border-radius: 12px;
   background: rgba(107, 116, 136, .2); color: var(--text-3); margin-left: 8px;
@@ -1894,6 +1907,31 @@ input[type="checkbox"]:checked::after { transform: translateX(16px); background:
 }
 .hl-cut-result { font-size: 12.5px; color: var(--ok); }
 .hl-cut-result a { color: var(--info); }
+
+/* 高能窗口预览：视频与弹幕画布同尺寸叠加 */
+.pv-modal { width: min(1000px, 96vw); }
+.pv-body { padding: 12px 16px 14px; font-size: 13px; }
+.pv-stage {
+  position: relative; width: fit-content; max-width: 100%;
+  margin: 0 auto;
+  background: #000; border-radius: 10px; overflow: hidden;
+}
+#pvVideo {
+  display: block; width: auto; max-width: 100%; max-height: 64vh;
+  background: #000;
+}
+#pvCanvas {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  pointer-events: none;
+}
+.pv-loading {
+  position: absolute; inset: 0;
+  display: grid; place-items: center;
+  background: rgba(0, 0, 0, .5); color: #fff; font-size: 13px;
+}
+.pv-loading[hidden] { display: none; }
+.pv-body .hint { margin-top: 8px; }
 .hl-cmdbox { margin-top: 8px; font-size: 12.5px; }
 .hl-cmdbox summary { cursor: pointer; color: var(--text-3); }
 .hl-cmdbox label {
@@ -2121,7 +2159,7 @@ input[type="checkbox"]:checked::after { transform: translateX(16px); background:
 }
 @media (max-width: 860px) {
   .sidebar { width: 62px; padding: 16px 8px; }
-  .brand-text, .nav-item span, .nav-badge, .sidebar-foot span, .foot-quit { display: none; }
+  .brand-text, .nav-item span, .nav-badge, .sidebar-foot span, .foot-actions { display: none; }
   .nav-item { justify-content: center; padding: 10px; }
   .brand { justify-content: center; padding: 0 0 16px; }
   .nav-item.active::before { left: -8px; }

@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -32,6 +33,7 @@ from recorder import llm_analyze as llm_mod
 from recorder import media as media_mod
 from recorder import onboarding_demo as onboarding_mod
 from recorder import report as report_mod
+from recorder import storage as storage_mod
 from recorder import updater as updater_mod
 from recorder import video_recorder as vr_mod
 from recorder import bili_login as bili_login_mod
@@ -51,6 +53,39 @@ from server.schemas import (AnalysisIn, CaredUserIn, CookieTestIn, DedupBatchIn,
 
 PREVIEW_BYTES = 256 * 1024   # 大文件只从尾部读 256KB
 PREVIEW_MAX_LINES = 500
+
+# 页内预览：单段最长 300 秒，临时 MP4 保留 2 小时；键值含源文件大小与 mtime，
+# 录制中的分段续写后会自然失效重建
+PREVIEW_MAX_SEC = 300
+PREVIEW_TTL_SEC = 2 * 3600
+_PREVIEW_ROOT = Path(tempfile.gettempdir()) / "ldd_preview"
+_PREVIEW_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _preview_gc() -> None:
+    """清掉过期的预览临时文件；失败不影响本次预览。"""
+    cutoff = time.time() - PREVIEW_TTL_SEC
+    try:
+        for f in _PREVIEW_ROOT.glob("*.mp4"):
+            try:
+                if f.stat().st_mtime < cutoff:
+                    f.unlink()
+            except OSError:
+                continue
+    except OSError:
+        return
+
+
+def _preview_path(src: Path, start_sec: float, duration_sec: float) -> Path:
+    """预览缓存路径：源路径 + 大小 + mtime + 区间做哈希，同源同区间复用。"""
+    try:
+        st = src.stat()
+        raw = (f"{src.resolve()}|{st.st_size}|{st.st_mtime_ns}"
+               f"|{start_sec:.1f}|{duration_sec:.1f}")
+    except OSError:
+        raw = f"{src.resolve()}|{start_sec:.1f}|{duration_sec:.1f}"
+    key = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+    return _PREVIEW_ROOT / f"{key}.mp4"
 
 
 def _reveal_in_os(target: Path) -> None:
@@ -98,6 +133,7 @@ def create_app() -> FastAPI:
             await mgr.shutdown()
 
     app = FastAPI(title="B站直播弹幕录制器", version=app_version, lifespan=lifespan)
+    boot_id = uuid.uuid4().hex
 
     def mgr() -> RecorderManager:
         return app.state.mgr
@@ -115,7 +151,7 @@ def create_app() -> FastAPI:
     @app.get("/api/state")
     async def get_state():
         """全量运行态快照，前端定时轮询（房间列表、录制状态、日志条数等）。"""
-        return mgr().snapshot()
+        return {**mgr().snapshot(), "boot_id": boot_id}
 
     @app.get("/api/logs")
     async def get_logs(limit: int = Query(300, ge=1, le=1000)):
@@ -246,6 +282,26 @@ def create_app() -> FastAPI:
         except updater_mod.UpdateError as e:
             raise HTTPException(status_code=400, detail=str(e))
         return {"ok": True, "job": job}
+
+    @app.post("/api/restart")
+    async def restart_service():
+        """先准备独立重启进程，再由入口触发优雅停机；不支持的托管方式返回 400。"""
+        restart = getattr(app.state, "request_restart", None)
+        if restart is None:
+            raise HTTPException(status_code=400,
+                                detail="当前启动方式不支持网页重启，请手动关闭程序后重新打开")
+        if getattr(app.state, "restart_requested", False):
+            return {"ok": True}
+        app.state.restart_requested = True
+        try:
+            await asyncio.to_thread(restart)
+        except OSError as e:
+            app.state.restart_requested = False
+            raise HTTPException(status_code=500, detail=f"无法启动重启守护进程：{e}") from e
+        except RuntimeError as e:
+            app.state.restart_requested = False
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return {"ok": True}
 
     # 房间管理
     def _target_payload(t) -> dict:
@@ -1040,6 +1096,29 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=500, detail=f"无法打开文件管理器：{e}")
         return {"ok": True, "path": str(target)}
 
+    @app.post("/api/videos/clips/{kind}/open-folder")
+    async def open_clip_folder(kind: str):
+        """打开自动切片根目录；kind 只接受 clean / danmaku，路径由已保存配置派生。"""
+        settings = mgr().settings
+        roots = {
+            "clean": settings.clip_clean_root,
+            "danmaku": settings.clip_danmaku_root,
+        }
+        root_fn = roots.get(kind)
+        if root_fn is None:
+            raise HTTPException(status_code=404, detail="未知的切片目录类型")
+        target = root_fn().resolve()
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise HTTPException(status_code=500, detail=f"切片目录无法创建：{e}")
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                None, _reveal_in_os, target)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise HTTPException(status_code=500, detail=f"无法打开文件管理器：{e}")
+        return {"ok": True, "path": str(target)}
+
     @app.get("/api/videos/highlights")
     async def video_highlights(vup: str, session: str,
                                window_sec: int = Query(60, ge=20, le=600),
@@ -1343,33 +1422,45 @@ def create_app() -> FastAPI:
         job = _export_jobs.get(f"{vup}/{session}")
         return job if job else {"status": "none"}
 
-    def _resolve_cut(body: VideoCutIn):
-        """切片请求的公共校验：定位场次、区间、分段归属与源文件。
+    def _resolve_part(vup: str, session: str, part: str,
+                      start_sec: float, end_sec: float,
+                      max_sec: float = 900):
+        """校验「某场次某分段的一段区间」，返回（场次目录, meta 文件, meta,
+        源分段路径, 实际时长秒）。
 
-        返回（场次目录, meta 文件, meta, 源分段路径, 实际时长秒），时长上限 900s。
-        起止非法 / 分段不属本场 400，路径越界 403，源文件缺失 404。
+        切片段与页内预览共用：起止非法 / 分段不属本场 400，路径越界 403，
+        源文件缺失 404；时长分别按各自上限夹紧。
         """
-        d, mf, meta = _load_session_meta(body.vup, body.session)
-        if body.end_sec <= body.start_sec:
+        d, mf, meta = _load_session_meta(vup, session)
+        if end_sec <= start_sec:
             raise HTTPException(status_code=400,
                                 detail="结束秒数必须大于起始秒数")
         seg_names = {str(s.get("file")) for s in meta.get("segments", [])
                      if not s.get("discarded")}
-        # 进行中的当前分段尚未写入 meta，允许对其切片
+        # 进行中的当前分段尚未写入 meta，允许对其切片/预览
         for rt0 in mgr().runtimes.values():
-            if rt0.video_active and rt0.video_session == body.session:
+            if rt0.video_active and rt0.video_session == session:
                 seg_names.add(rt0.video_file or "")
-        if body.part not in seg_names:
+        if part not in seg_names:
             raise HTTPException(status_code=400,
                                 detail="该分段不属于此场次或已被丢弃")
-        src = (d / body.part).resolve()
+        src = (d / part).resolve()
         try:
             src.relative_to(d.resolve())
         except ValueError:
             raise HTTPException(status_code=403, detail="非法路径")
         if not src.is_file():
             raise HTTPException(status_code=404, detail="分段文件不存在")
-        return d, mf, meta, src, min(body.end_sec - body.start_sec, 900)
+        return d, mf, meta, src, min(end_sec - start_sec, max_sec)
+
+    def _resolve_cut(body: VideoCutIn):
+        """切片请求的公共校验：定位场次、区间、分段归属与源文件。
+
+        返回（场次目录, meta 文件, meta, 源分段路径, 实际时长秒），时长上限 900s。
+        起止非法 / 分段不属本场 400，路径越界 403，源文件缺失 404。
+        """
+        return _resolve_part(body.vup, body.session, body.part,
+                             body.start_sec, body.end_sec, 900)
 
     @app.post("/api/videos/cut")
     async def video_cut(body: VideoCutIn):
@@ -1456,6 +1547,68 @@ def create_app() -> FastAPI:
                 except OSError:
                     pass
         return {"ok": True, **r}
+
+    @app.get("/api/videos/preview")
+    async def video_preview(vup: str, session: str, part: str,
+                            start_sec: float = Query(..., ge=0),
+                            end_sec: float = Query(..., ge=0)):
+        """页内预览：把窗口区间转封装成 MP4 直接返回（单段最长 300 秒）。
+
+        与切片共用场次/分段校验；产物缓存在系统临时目录，同源同区间复用。
+        FileResponse 自带 Range 支持，播放器可拖动进度。无 ffmpeg 400。
+        """
+        _d, _mf, _meta, src, duration = _resolve_part(
+            vup, session, part, start_sec, end_sec, PREVIEW_MAX_SEC)
+        if not media_mod.find_ffmpeg():
+            raise HTTPException(
+                status_code=400,
+                detail="未检测到 ffmpeg：无法在页面内预览，可改用「高级」里的本机播放器命令")
+        _PREVIEW_ROOT.mkdir(parents=True, exist_ok=True)
+        _preview_gc()
+        dst = _preview_path(src, start_sec, duration)
+        lock = _PREVIEW_LOCKS.setdefault(dst.name, asyncio.Lock())
+        async with lock:
+            if not dst.is_file() or dst.stat().st_size == 0:
+                try:
+                    await asyncio.to_thread(
+                        media_mod.make_preview, src, dst, start_sec, duration)
+                except (RuntimeError, FileNotFoundError, OSError) as e:
+                    raise HTTPException(status_code=400, detail=str(e))
+        if not dst.is_file() or dst.stat().st_size == 0:
+            raise HTTPException(status_code=400,
+                                detail="该区间没有可预览的视频数据")
+        return FileResponse(dst, media_type="video/mp4")
+
+    @app.get("/api/videos/danmaku")
+    async def video_danmaku(vup: str, session: str,
+                            start_ts: float = Query(..., ge=0),
+                            end_ts: float = Query(..., ge=0),
+                            limit: int = Query(4000, ge=1, le=10000)):
+        """按时间区间读取本场弹幕 / SC / 礼物，供页内预览叠加到画面上。
+
+        区间跨度上限 900 秒；缺弹幕文件 404，参数非法 400。
+        返回字段已裁剪，超出 limit 时带 truncated 标记。
+        """
+        if end_ts <= start_ts:
+            raise HTTPException(status_code=400,
+                                detail="结束时间必须大于起始时间")
+        if end_ts - start_ts > 900:
+            raise HTTPException(status_code=400,
+                                detail="弹幕预览区间不能超过 900 秒")
+        _d, _mf, meta = _load_session_meta(vup, session)
+        name = str(meta.get("jsonl") or "")
+        jsonl = mgr().settings.records_dir / vup / name
+        if not name or not jsonl.is_file():
+            raise HTTPException(status_code=404,
+                                detail="本场没有弹幕记录文件")
+        try:
+            result = await asyncio.to_thread(
+                storage_mod.read_records_range, jsonl,
+                start_ts, end_ts, limit)
+        except OSError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        result.update({"start_ts": start_ts, "end_ts": end_ts})
+        return result
 
     @app.post("/api/videos/regenerate-ass")
     async def video_regen_ass(body: VideoSessionIn):
@@ -1577,7 +1730,7 @@ def create_app() -> FastAPI:
         q = mgr().bus.subscribe()
         try:
             await ws.send_json({"type": "snapshot", "ts": time.time(),
-                                "data": mgr().snapshot()})
+                                "data": {**mgr().snapshot(), "boot_id": boot_id}})
             missed = mgr().bus.recent_logs(100)
             for rec in missed:
                 await ws.send_json({"type": "log", "ts": rec["ts"], "data": rec})

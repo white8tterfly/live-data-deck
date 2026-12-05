@@ -164,6 +164,78 @@ def test_open_video_folder_reveals_video_dir(client, manager, os_side_effects):
     assert Path(r.json()["path"]) == root
 
 
+@pytest.mark.tc("TC-CCD-B01", "TC-CCD-B02", "TC-CCD-I01")
+def test_open_clip_folders_default(client, manager, os_side_effects):
+    """两个切片入口分别打开视频目录下的默认 clean / danmaku 根目录。"""
+    from pathlib import Path
+
+    cases = [
+        ("clean", manager.settings.clip_clean_root()),
+        ("danmaku", manager.settings.clip_danmaku_root()),
+    ]
+    for kind, root in cases:
+        r = client.post(f"/api/videos/clips/{kind}/open-folder")
+        assert r.status_code == 200
+        expected = root.resolve()
+        assert r.json()["path"] == str(expected)
+        assert Path(r.json()["path"]).is_dir()
+        assert os_side_effects["reveal"] == expected
+
+
+@pytest.mark.tc("TC-CCD-I02", "TC-CCD-E01")
+def test_open_clip_folder_custom_and_creates(client, manager, os_side_effects, tmp_path):
+    """自定义目录不存在时先创建再打开，不回落默认目录。"""
+    clean = tmp_path / "custom-clean" / "nested"
+    danmaku = tmp_path / "custom-danmaku"
+    manager.settings.clip_dir_clean = str(clean)
+    manager.settings.clip_dir_danmaku = str(danmaku)
+
+    r = client.post("/api/videos/clips/clean/open-folder")
+    assert r.status_code == 200
+    assert clean.is_dir()
+    assert os_side_effects["reveal"] == clean.resolve()
+
+    r = client.post("/api/videos/clips/danmaku/open-folder")
+    assert r.status_code == 200
+    assert danmaku.is_dir()
+    assert os_side_effects["reveal"] == danmaku.resolve()
+
+
+@pytest.mark.tc("TC-CCD-E02", "TC-CCD-E03")
+def test_open_clip_folder_rejects_unknown_kind(client, os_side_effects):
+    """非法 kind 直接 404；query 中的路径不能改变打开目标。"""
+    r = client.post("/api/videos/clips/invalid/open-folder",
+                    params={"path": r"C:\Windows"})
+    assert r.status_code == 404
+    assert "reveal" not in os_side_effects
+
+
+@pytest.mark.tc("TC-CCD-E04")
+def test_open_clip_folder_create_failure(client, manager, os_side_effects, tmp_path):
+    """目标路径被文件占用时创建失败，返回可读 500，不调用系统打开。"""
+    target = tmp_path / "not-a-dir"
+    target.write_bytes(b"x")
+    manager.settings.clip_dir_clean = str(target)
+    r = client.post("/api/videos/clips/clean/open-folder")
+    assert r.status_code == 500
+    assert "切片目录无法创建" in r.json()["detail"]
+    assert "reveal" not in os_side_effects
+
+
+@pytest.mark.tc("TC-CCD-E05")
+def test_open_clip_folder_reveal_failure(client, monkeypatch):
+    """资源管理器打开失败时返回 500 和统一提示。"""
+    import server.app as app_mod
+
+    def boom(_target):
+        raise OSError("no shell")
+
+    monkeypatch.setattr(app_mod, "_reveal_in_os", boom)
+    r = client.post("/api/videos/clips/danmaku/open-folder")
+    assert r.status_code == 500
+    assert "无法打开文件管理器" in r.json()["detail"]
+
+
 # 高能检测
 
 def test_highlights_session_missing_404(client, manager, monkeypatch):
@@ -539,3 +611,123 @@ def test_delete_video_file_traversal_403(client, manager, monkeypatch):
     r = client.delete("/api/videos/file",
                       params={"vup": VUP, "file": "../../x.flv"})
     assert r.status_code == 403
+
+
+# 页内预览（视频转封装 + 弹幕区间）
+
+def test_preview_no_ffmpeg_400(client, manager, monkeypatch):
+    """无 ffmpeg 时预览接口 400，提示改用本机播放器。"""
+    _no_ffmpeg(monkeypatch)
+    make_session(manager)
+    r = client.get("/api/videos/preview",
+                   params={"vup": VUP, "session": SESSION, "part": SEG,
+                           "start_sec": 0, "end_sec": 10})
+    assert r.status_code == 400
+    assert "ffmpeg" in r.json()["detail"]
+
+
+def test_preview_bad_range_400(client, manager, monkeypatch):
+    """结束秒数不大于起始秒数时预览接口 400。"""
+    _no_ffmpeg(monkeypatch)
+    make_session(manager)
+    r = client.get("/api/videos/preview",
+                   params={"vup": VUP, "session": SESSION, "part": SEG,
+                           "start_sec": 30, "end_sec": 10})
+    assert r.status_code == 400
+
+
+def test_preview_wrong_part_400(client, manager, monkeypatch):
+    """分段不属于该场次时预览接口 400。"""
+    _no_ffmpeg(monkeypatch)
+    make_session(manager)
+    r = client.get("/api/videos/preview",
+                   params={"vup": VUP, "session": SESSION, "part": "x.flv",
+                           "start_sec": 0, "end_sec": 10})
+    assert r.status_code == 400
+
+
+def test_preview_normal_and_cache(client, manager, monkeypatch):
+    """转封装成功返回 video/mp4；同源同区间第二次请求复用缓存。"""
+    make_session(manager)
+    calls = []
+
+    def fake_preview(src, dst, start, dur):
+        calls.append((src.name, start, dur))
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(b"MP4" + b"\x00" * 64)
+        return {"file": dst.name, "size": dst.stat().st_size}
+
+    monkeypatch.setattr(media_mod, "find_ffmpeg",
+                        lambda: {"path": "C:/fake/ffmpeg.exe", "version": "7.0"})
+    monkeypatch.setattr(media_mod, "make_preview", fake_preview)
+    params = {"vup": VUP, "session": SESSION, "part": SEG,
+              "start_sec": 10, "end_sec": 40}
+    r1 = client.get("/api/videos/preview", params=params)
+    assert r1.status_code == 200
+    assert r1.headers["content-type"].startswith("video/mp4")
+    assert r1.content[:3] == b"MP4"
+    r2 = client.get("/api/videos/preview", params=params)
+    assert r2.status_code == 200
+    assert len(calls) == 1
+
+
+def test_danmaku_range_normal(client, manager, monkeypatch):
+    """区间内的弹幕 / SC / 礼物被返回并裁剪字段，区间外丢弃。"""
+    _no_ffmpeg(monkeypatch)
+    make_session(manager)
+    write_jsonl(manager, [
+        {"_type": "danmaku", "ts": T0 + 1, "text": "弹幕一",
+         "uname_anon": "甲", "color": 16711680},
+        {"_type": "super_chat", "ts": T0 + 2, "text": "SC 内容",
+         "uname_anon": "乙", "price_rmb": 30},
+        {"_type": "gift", "ts": T0 + 3, "gift_name": "小心心",
+         "num": 5, "uname_anon": "丙"},
+        {"_type": "danmaku", "ts": T0 + 500, "text": "区间外",
+         "uname_anon": "丁"},
+    ])
+    r = client.get("/api/videos/danmaku",
+                   params={"vup": VUP, "session": SESSION,
+                           "start_ts": T0, "end_ts": T0 + 10})
+    assert r.status_code == 200
+    body = r.json()
+    msgs = body["messages"]
+    assert [m["type"] for m in msgs] == ["danmaku", "super_chat", "gift"]
+    assert msgs[0]["color"] == 16711680
+    assert msgs[1]["price"] == 30
+    assert "小心心" in msgs[2]["text"]
+    assert body["truncated"] is False
+
+
+def test_danmaku_limit_truncated(client, manager, monkeypatch):
+    """命中 limit 即停止扫描并标记 truncated。"""
+    _no_ffmpeg(monkeypatch)
+    make_session(manager)
+    write_jsonl(manager, [dm(T0 + i, i) for i in range(10)])
+    r = client.get("/api/videos/danmaku",
+                   params={"vup": VUP, "session": SESSION,
+                           "start_ts": T0, "end_ts": T0 + 20, "limit": 3})
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["messages"]) == 3
+    assert body["truncated"] is True
+
+
+def test_danmaku_missing_file_404(client, manager, monkeypatch):
+    """场次 meta 指向的弹幕文件不存在时 404。"""
+    _no_ffmpeg(monkeypatch)
+    make_session(manager)
+    r = client.get("/api/videos/danmaku",
+                   params={"vup": VUP, "session": SESSION,
+                           "start_ts": T0, "end_ts": T0 + 10})
+    assert r.status_code == 404
+
+
+def test_danmaku_span_too_long_400(client, manager, monkeypatch):
+    """区间超过 900 秒时 400。"""
+    _no_ffmpeg(monkeypatch)
+    make_session(manager)
+    write_jsonl(manager, [dm(T0 + i, i) for i in range(3)])
+    r = client.get("/api/videos/danmaku",
+                   params={"vup": VUP, "session": SESSION,
+                           "start_ts": T0, "end_ts": T0 + 1000})
+    assert r.status_code == 400

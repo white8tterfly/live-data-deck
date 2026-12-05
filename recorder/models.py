@@ -25,6 +25,7 @@ class RoomRuntime:
     live_status: int = 0           # 最近一次开播状态
     anchor_name: str = ""          # 主播昵称（Room/get_info）
     title: str = ""                # 直播标题
+    title_filtered: bool = False   # 已开播但标题未命中关键词过滤，跳过本场
     current_file: str = ""         # 当日落盘文件名
     host_index: int = 0            # 当前节点序号（从 1 展示）
     host_count: int = 0
@@ -187,6 +188,8 @@ class RoomRuntime:
         """供前端展示的聚合相位。"""
         if not self.running:
             return "stopped"
+        if self.title_filtered and not self.current_file:
+            return "filtered"
         if self.connected:
             if self.live_status == 1:
                 return "recording"
@@ -208,6 +211,7 @@ class RoomRuntime:
             "live_status_text": STATUS_TEXT.get(self.live_status, "未知"),
             "anchor_name": self.anchor_name,
             "title": self.title,
+            "title_filtered": self.title_filtered,
             "current_file": self.current_file,
             "host_index": self.host_index,
             "host_count": self.host_count,

@@ -85,7 +85,9 @@ def _notify_live_end(rt: RoomRuntime,
 async def record_room(rt: RoomRuntime, settings: Settings,
                       bus: EventBus,
                       video_enabled: Callable[[], bool] | None = None,
-                      on_live_end: Callable[[RoomRuntime, str], None] | None = None
+                      title_keywords: Callable[[], str] | None = None,
+                      on_live_end: Callable[[RoomRuntime, str], None] | None = None,
+                      settings_provider: Callable[[], Settings] | None = None
                       ) -> None:
     """录制一个房间，直到被 manager 取消。
 
@@ -93,6 +95,8 @@ async def record_room(rt: RoomRuntime, settings: Settings,
     事件类开关每条消息实时解析，无需重启任务。
     video_enabled 返回全局视频开关的实时值，使设置页开关切换对运行中
     任务即时生效（正在直播立即起录）；不传则回退快照语义。
+    title_keywords 返回标题关键词原文的实时值，空串=不过滤；未命中关键词的
+    场次不连 WS、不落盘，命中后才开始录制。不传则回退快照语义。
     on_live_end 在主播正常下播、当天录制文件收尾后调用（房间, 文件名），
     由管理器决定是否生成自动战报；手动停止与服务退出不触发。
     """
@@ -118,6 +122,13 @@ async def record_room(rt: RoomRuntime, settings: Settings,
         rt.live_status = session.live_status
         rt.title = session.title
         rt.live_start_str = session.live_start_str
+
+        def _title_allowed() -> bool:
+            """当前标题是否通过关键词过滤；实时读取配置，改关键词无需重启任务。"""
+            raw = (title_keywords() if title_keywords is not None
+                   else settings.title_include_keywords)
+            return F.title_allowed(session.title, raw)
+
         bus.emit("room_state", rt.snapshot())
         bus.log("info",
                 f"[{rt.vup}] room={session.real_room_id} "
@@ -128,7 +139,9 @@ async def record_room(rt: RoomRuntime, settings: Settings,
         # 视频直录：与弹幕 WS 并联的独立协程，始终启动；
         # 协程内部按「全局实时开关 + 房间动态开关」门控，未开启时零网络开销
         video_task = asyncio.create_task(
-            video_supervise(rt, session, settings, bus, global_on=video_enabled),
+            video_supervise(rt, session, settings, bus, global_on=video_enabled,
+                            title_keywords=title_keywords,
+                            settings_provider=settings_provider),
             name=f"video-{rt.room_id}")
 
         def _video_done(t: asyncio.Task) -> None:
@@ -147,25 +160,38 @@ async def record_room(rt: RoomRuntime, settings: Settings,
             "recent_events": {},                    # uid明文 -> 上次处置 ts
         }
         if session.live_status == 1:
-            f = storage.ensure_out_file(session, rt, records_dir)
-            if f:
-                bus.log("info", f"[{rt.vup}] *** 开播落盘 *** {rt.current_file}",
-                        rt.room_id)
+            rt.title_filtered = not _title_allowed()
+            if rt.title_filtered:
+                bus.log("info",
+                        f"[{rt.vup}] 直播标题未命中关键词过滤，跳过本场："
+                        f"{session.title[:40]!r}", rt.room_id)
+            else:
+                f = storage.ensure_out_file(session, rt, records_dir)
+                if f:
+                    bus.log("info",
+                            f"[{rt.vup}] *** 开播落盘 *** {rt.current_file}",
+                            rt.room_id)
 
         retry = 0
         fast_fails = 0
         token, hosts, host_idx = None, [], 0
         while True:
-            # 未开播门控：不持有 WS，轮询等开播
-            if session.live_status != 1:
+            # 未开播 / 已开播但标题未命中关键词：都不持有 WS，轮询等待
+            if session.live_status != 1 or (not rt.current_file
+                                            and not _title_allowed()):
                 # 兜底：WS 断开后靠轮询才发现已下播、漏收 PREPARING 时，
                 # 仍需把当天文件收尾交给自动战报
                 if rt.current_file:
                     rt.live_status = 0
                     _notify_live_end(rt, on_live_end, bus)
                 rt.connected = False
+                rt.title_filtered = (session.live_status == 1
+                                     and not _title_allowed())
+                started_filtered = rt.title_filtered
+                last_skip_title = session.title if started_filtered else ""
                 bus.emit("room_state", rt.snapshot())
-                while session.live_status != 1:
+                while (session.live_status != 1
+                       or (not rt.current_file and not _title_allowed())):
                     await asyncio.sleep(poll_sec)
                     try:
                         session.refresh_info()
@@ -175,9 +201,32 @@ async def record_room(rt: RoomRuntime, settings: Settings,
                         rt.title = session.title
                         rt.anchor_name = session.anchor_name
                         rt.live_start_str = session.live_start_str
-                        bus.log("info",
-                                f"[{rt.vup}] 轮询检测到开播：{session.title[:30]!r}",
-                                rt.room_id)
+                        if rt.current_file or _title_allowed():
+                            rt.title_filtered = False
+                            if started_filtered:
+                                bus.log("info",
+                                        f"[{rt.vup}] 标题已命中关键词过滤，"
+                                        f"开始录制：{session.title[:30]!r}",
+                                        rt.room_id)
+                            else:
+                                bus.log("info",
+                                        f"[{rt.vup}] 轮询检测到开播："
+                                        f"{session.title[:30]!r}", rt.room_id)
+                            started_filtered = False
+                        else:
+                            rt.title_filtered = True
+                            started_filtered = True
+                            if session.title != last_skip_title:
+                                last_skip_title = session.title
+                                bus.log("info",
+                                        f"[{rt.vup}] 直播标题未命中关键词过滤，"
+                                        f"跳过本场：{session.title[:40]!r}",
+                                        rt.room_id)
+                    else:
+                        rt.title_filtered = False
+                        started_filtered = False
+                        last_skip_title = ""
+                rt.title_filtered = False
                 bus.emit("room_state", rt.snapshot())
                 token, hosts, host_idx = None, [], 0
 
@@ -247,6 +296,8 @@ async def record_room(rt: RoomRuntime, settings: Settings,
                             rt.live_start_str = session.live_start_str
                         except Exception:
                             pass
+                        # 能走到连接说明本场已通过标题门控，不再二次判定
+                        rt.title_filtered = False
                         storage.ensure_out_file(session, rt, records_dir)
                     rt.connected = True
                     rt.connected_at = time.time()
@@ -408,6 +459,7 @@ async def record_room(rt: RoomRuntime, settings: Settings,
         rt.running = False
         rt.connected = False
         rt.current_file = ""
+        rt.title_filtered = False
         bus.emit("room_state", rt.snapshot())
         if session:
             session.close()
@@ -626,6 +678,7 @@ def _handle_message(op: int, payload: bytes, session: LiveRoomSession,
 
     elif cmd == "LIVE":
         rt.live_status = 1
+        rt.title_filtered = False
         session.live_status = 1
         bus.log("info",
                 f"[{rt.vup}] *** 开播事件 *** "
@@ -637,6 +690,7 @@ def _handle_message(op: int, payload: bytes, session: LiveRoomSession,
 
     elif cmd == "PREPARING":
         rt.live_status = 0
+        rt.title_filtered = False
         session.live_status = 0
         state["close_requested"] = True  # 通知心跳关闭 WS，释放并发名额
         bus.log("info",

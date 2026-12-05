@@ -99,8 +99,10 @@ class RecorderManager:
             self.bus.log("info", "服务启动，自动开始录制已启用的房间")
 
     async def shutdown(self) -> None:
-        """停掉全部录制任务、快照循环与事件总线。"""
+        """停掉全部录制任务，等待切片收尾，再关闭快照循环与事件总线。"""
         await self.stop_all()
+        from .video_recorder import drain_auto_clips
+        await drain_auto_clips(self.bus)
         if self._snapshot_task:
             self._snapshot_task.cancel()
         await self.bus.stop()
@@ -263,7 +265,9 @@ class RecorderManager:
         task = asyncio.create_task(
             record_room(rt, snap, self.bus,
                         video_enabled=lambda: self.settings.video_enabled,
-                        on_live_end=self._schedule_auto_report),
+                        title_keywords=lambda: self.settings.title_include_keywords,
+                        on_live_end=self._schedule_auto_report,
+                        settings_provider=lambda: self.settings),
             name=f"record-{room_id}")
         self.tasks[room_id] = task
         self.bus.emit("room_state", rt.snapshot())

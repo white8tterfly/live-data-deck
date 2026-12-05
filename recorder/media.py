@@ -32,6 +32,66 @@ def find_ffmpeg() -> dict | None:
     return {"path": exe, "version": version}
 
 
+def make_preview(src: Path, dst: Path, start_sec: float,
+                 duration_sec: float) -> dict:
+    """把 FLV 分段的一段转封装成浏览器可播的 MP4，供高能窗口页内预览。
+
+    先走输入定位 + 流拷贝：不重新编码，通常几秒完成，但起点会落在请求时刻
+    之前最近的关键帧，成片因此可能比请求时长略长（前端用时长差补偿时间轴）。
+    流拷贝失败（编码与 MP4 不兼容）再回退 H.264 重编码，保证预览仍能打开。
+
+    参数：src 为场次分段，dst 为临时预览文件，start_sec/duration_sec 为段内秒。
+    返回 {file, size}；源文件缺失抛 FileNotFoundError，ffmpeg 缺失或失败抛 RuntimeError。
+    超过 300 秒的区间由调用方截断，这里只负责转封装。
+    """
+    ff = find_ffmpeg()
+    if not ff:
+        raise RuntimeError("未检测到 ffmpeg：请安装 ffmpeg 并加入 PATH 后重试")
+    if not src.is_file():
+        raise FileNotFoundError(f"分段文件不存在：{src.name}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.stem + ".part" + dst.suffix)
+
+    base = [
+        ff["path"], "-hide_banner", "-loglevel", "error", "-y",
+        "-ss", f"{max(0.0, start_sec):.2f}",
+        "-i", str(src),
+        "-t", f"{max(1.0, duration_sec):.2f}",
+        "-map", "0:v:0", "-map", "0:a:0?",
+    ]
+    copy_cmd = base + [
+        "-c", "copy", "-avoid_negative_ts", "make_zero",
+        "-movflags", "+faststart", str(tmp),
+    ]
+    try:
+        p = subprocess.run(copy_cmd, capture_output=True, timeout=120,
+                           text=True, errors="replace")
+        if p.returncode != 0:
+            # 源编码不被 MP4 接受时退到低码率重编码；预览优先「能播」而非画质
+            reenc_cmd = base + [
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+                "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "96k",
+                "-movflags", "+faststart", str(tmp),
+            ]
+            p = subprocess.run(reenc_cmd, capture_output=True, timeout=300,
+                               text=True, errors="replace")
+    except subprocess.TimeoutExpired as e:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError("ffmpeg 预览转码超时") from e
+    if p.returncode != 0:
+        tmp.unlink(missing_ok=True)
+        tail = (p.stderr or "").strip().splitlines()[-3:]
+        raise RuntimeError("ffmpeg 预览转封装失败：" + " / ".join(tail)[:200])
+    try:
+        tmp.replace(dst)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+    size = dst.stat().st_size if dst.exists() else 0
+    return {"file": dst.name, "size": size}
+
+
 def cut_clip(src: Path, dst: Path, start_sec: float,
              duration_sec: float) -> dict:
     """-ss 前置 + -c copy 秒切（关键帧对齐，起止可能有 1-3s 偏差，候选素材足够）。"""

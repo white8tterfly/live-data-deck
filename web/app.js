@@ -133,6 +133,32 @@ function toggleSidebar() {
   }
 })();
 
+/* 重启服务：守护进程准备好后才停机，网页等新实例恢复再刷新 */
+$('#btnRestart').addEventListener('click', async () => {
+  const unsaved = settingsDirty ? '\n\n设置页还有未保存的修改，重启后这些修改会丢失。' : '';
+  if (!confirm(`重启会停止当前所有录制，随后自动恢复后台服务；已经落盘的数据不受影响。${unsaved}\n\n确定要重启吗？`)) return;
+  const btn = $('#btnRestart');
+  btn.disabled = true;
+  $('#btnShutdown').disabled = true;
+  btn.textContent = '重启中…';
+  try {
+    await api('/api/restart', { method: 'POST' });
+  } catch (e) {
+    toast(`重启失败：${e.message}`, 'err', 6000);
+    btn.disabled = false;
+    $('#btnShutdown').disabled = false;
+    btn.textContent = '重启服务';
+    return;
+  }
+  restarting = true;
+  restartDisconnected = false;
+  settingsDirty = false;
+  $('#wsDot').className = 'ws-dot off';
+  $('#wsText').textContent = '正在重启，等待服务恢复…';
+  toast('服务正在重启，恢复后页面会自动刷新', 'ok', 6000);
+  if (ws) ws.close();
+});
+
 /* 退出服务：控制台隐藏后这是网页侧唯一的停机入口，二次确认后再发停机请求 */
 $('#btnShutdown').addEventListener('click', async () => {
   if (!confirm('退出将停止所有录制并关闭后台服务，确定要退出吗？')) return;
@@ -228,8 +254,12 @@ document.addEventListener('click', (e) => {
 
 /* WebSocket */
 let ws = null, wsBackoff = 1000;
-/* 用户主动退出服务后置真：断线不再退避重连，页面停在「服务已停止」 */
+/* 用户主动退出服务后置真：断线不再退避重连，页面停在「服务已停止」。
+   restarting 则允许继续重连；确认旧连接已断开后，新实例首次连上即刷新。 */
 let serviceStopped = false;
+let restarting = false;
+let restartDisconnected = false;
+let bootId = null;
 /* 连接 /api/ws，断线按退避重连；收到的消息转发给 onEvent */
 function connectWS() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
@@ -238,6 +268,8 @@ function connectWS() {
     wsBackoff = 1000;
     $('#wsDot').className = 'ws-dot on';
     $('#wsText').textContent = '实时已连接';
+    /* 是否为新实例由首份快照的 boot_id 判定，不能只看 WS onopen：
+       旧进程尚未停止时也可能重连成功，提前刷新会再次看到断线。 */
     /* 升级重启后重连时顺带刷新一次版本与更新状态 */
     loadUpdateStatus({ silent: true });
   };
@@ -248,7 +280,12 @@ function connectWS() {
   ws.onclose = () => {
     $('#wsDot').className = 'ws-dot off';
     if (serviceStopped) { $('#wsText').textContent = '服务已停止'; return; }
-    $('#wsText').textContent = '已断开，重连中…';
+    if (restarting) {
+      restartDisconnected = true;
+      $('#wsText').textContent = '正在重启，等待服务恢复…';
+    } else {
+      $('#wsText').textContent = '已断开，重连中…';
+    }
     setTimeout(connectWS, Math.min(wsBackoff, 8000));
     wsBackoff *= 1.8;
   };
@@ -329,6 +366,14 @@ function onEvent(type, data) {
 
 /* 用 /api/state 快照刷新全局 state，并重渲染当前可见视图 */
 function applyState(s) {
+  if (s.boot_id) {
+    if (restarting && restartDisconnected && bootId && s.boot_id !== bootId) {
+      restarting = false;
+      location.reload();
+      return;
+    }
+    bootId = s.boot_id;
+  }
   state.rooms = s.rooms || [];
   state.totals = s.totals || {};
   state.settings = s.settings || {};
@@ -405,6 +450,7 @@ const PHASE = {
   connecting: ['connecting', '连接中'],
   connected_idle: ['connecting', '已连接'],
   waiting: ['waiting', '等待开播'],
+  filtered: ['waiting', '标题跳过'],
   stopped: ['stopped', '已停止'],
 };
 const PHASE_TITLES = {
@@ -412,6 +458,7 @@ const PHASE_TITLES = {
   connecting: '正在连接弹幕服务器',
   connected_idle: '弹幕已连接（主播未开播）',
   waiting: '弹幕任务运行中，等待开播',
+  filtered: '直播标题未命中关键词过滤，跳过本场录制',
   stopped: '弹幕任务未运行',
 };
 const QN_LABELS = { 10000: '原画', 400: '蓝光', 250: '超清', 150: '高清', 80: '流畅' };
@@ -755,10 +802,10 @@ function renderRoomGrid() {
   }
   empty.hidden = true;
 
-  // 直播中在前、未开播/未运行在后；组内保持原有顺序
+  // 直播中（含标题未命中而跳过的房间）在前、未开播/未运行在后；组内保持原有顺序
   const groups = [
-    { key: 'live', label: '直播中', rooms: state.rooms.filter((r) => r.phase === 'recording') },
-    { key: 'idle', label: '未开播', rooms: state.rooms.filter((r) => r.phase !== 'recording') },
+    { key: 'live', label: '直播中', rooms: state.rooms.filter((r) => r.phase === 'recording' || r.phase === 'filtered') },
+    { key: 'idle', label: '未开播', rooms: state.rooms.filter((r) => r.phase !== 'recording' && r.phase !== 'filtered') },
   ].filter((g) => g.rooms.length);
 
   const wanted = new Set();
@@ -1730,7 +1777,8 @@ function syncPickerUI() {
     row.querySelector('input').checked = streamSel.has(id);
     const dot = row.querySelector('.mselect-dot');
     const live = r && r.phase === 'recording';
-    const busy = r && (r.phase === 'connecting' || r.phase === 'waiting');
+    const busy = r && (r.phase === 'connecting' || r.phase === 'waiting'
+      || r.phase === 'filtered');
     dot.className = 'mselect-dot' + (live ? ' live' : busy ? ' busy' : '');
     dot.title = r ? (PHASE_TITLES[r.phase] || '') : '';
   });
@@ -2373,6 +2421,13 @@ function aiExtraCards() {
       ${phrases ? `<div class="hl-phrases">${phrases}</div>` : ''}
       ${samples ? `<details class="hl-samples"><summary>代表弹幕（${w.samples.length}）</summary>${samples}</details>` : ''}
       <div class="hl-actions">
+        ${hlCur.data.ffmpeg && hlCur.data.ffmpeg.available && seek.part
+          ? `<button class="btn btn-sm" data-preview="1"
+              data-vup="${fmt.esc(hlCur.vup)}" data-session="${fmt.esc(hlCur.session)}"
+              data-part="${fmt.esc(seek.part)}" data-ss="${seek.start_sec}" data-to="${seek.end_sec}"
+              data-startts="${w.start_ts}"${seek.cross_part ? ' data-cross="1"' : ''}
+              title="在页面内预览这段视频，并叠加同时段弹幕">预览</button>`
+          : ''}
         ${aiCutButton(pick, seek, `x${j}`, `hlCutx${j}`,
           pick ? '保存 AI 建议片段' : '保存这 5 分钟')}
       </div>
@@ -2531,7 +2586,12 @@ function renderHighlights() {
       ${samples ? `<details class="hl-samples"><summary>代表弹幕（${w.samples.length}）</summary>${samples}</details>` : ''}
       <div class="hl-actions">
         ${ff && seek.part
-          ? `<button class="btn btn-sm btn-primary" data-cut="${i}"
+          ? `<button class="btn btn-sm" data-preview="1"
+              data-vup="${fmt.esc(hlCur.vup)}" data-session="${fmt.esc(hlCur.session)}"
+              data-part="${fmt.esc(seek.part)}" data-ss="${seek.start_sec}" data-to="${seek.end_sec}"
+              data-startts="${w.start_ts}"${seek.cross_part ? ' data-cross="1"' : ''}
+              title="在页面内预览这段视频，并叠加同时段弹幕">预览</button>
+            <button class="btn btn-sm btn-primary" data-cut="${i}"
               data-vup="${fmt.esc(hlCur.vup)}" data-session="${fmt.esc(hlCur.session)}"
               data-part="${fmt.esc(seek.part)}" data-ss="${seek.start_sec}" data-to="${seek.end_sec}"
               title="直接保存这段视频，原画质、不带弹幕，几秒完成">
@@ -2581,6 +2641,279 @@ function closeHighlights() {
   $('#hlMask').hidden = true;
   if (hlEcg) { hlEcg.destroy(); hlEcg = null; }
 }
+
+/* 高能窗口页内预览：视频 + 画布弹幕叠加。
+   弹幕时间轴以窗口起点为锚：abs = startTs + currentTime - offset，
+   offset 由「成片时长 - 请求时长」估算——FLV 流拷贝只能从关键帧起切，
+   成片往往比请求早 1-2 秒，靠这个差值把弹幕拉回正确位置。 */
+const PV_LIFE = 7.5;   // 一条弹幕横穿画面的秒数
+const PV_MAX_SEC = 300; // 单次预览最长，与服务端一致
+const pvState = {
+  seq: 0, vup: '', session: '', part: '',
+  startSec: 0, endSec: 0, startTs: 0, cross: false,
+  offset: 0, msgs: [], idx: 0, items: [], laneFree: [],
+  msgCount: 0, truncated: false, dmError: '', raf: 0,
+  cw: 0, ch: 0, dpr: 1,
+};
+
+/* 切换窗口时作废尚未返回的弹幕请求，避免旧数据覆盖新窗口 */
+function pvInvalidate() {
+  pvState.seq += 1;
+  return pvState.seq;
+}
+
+/* 画布跟随视频显示尺寸；设备像素比封顶 2，避免高分屏绘制过重 */
+function pvResizeCanvas() {
+  const stage = $('#pvStage');
+  const cv = $('#pvCanvas');
+  if (!stage || !cv) return;
+  const w = stage.clientWidth;
+  const h = stage.clientHeight;
+  if (!w || !h) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  cv.width = Math.round(w * dpr);
+  cv.height = Math.round(h * dpr);
+  pvState.cw = w;
+  pvState.ch = h;
+  pvState.dpr = dpr;
+}
+
+/* 提示行：时间范围 / 来源分段 / 弹幕量 / 截断与跨段说明 */
+function pvUpdateHint() {
+  const box = $('#pvHint');
+  if (!box) return;
+  const span = Math.max(0, pvState.endSec - pvState.startSec);
+  const bits = [
+    `${fmtClock(pvState.startTs)} – ${fmtClock(pvState.startTs + span)}`,
+    `分段 ${pvState.part}`,
+  ];
+  if (pvState.msgCount > 0) {
+    bits.push(`弹幕 ${fmt.n(pvState.msgCount)} 条`);
+  } else if (pvState.msgCount < 0) {
+    bits.push('弹幕加载中…');
+  } else if (!pvState.dmError) {
+    bits.push('本窗口无弹幕记录');
+  }
+  if (pvState.truncated) bits.push('弹幕过多，仅叠加前 4000 条');
+  if (pvState.dmError) bits.push(`弹幕读取失败：${pvState.dmError}`);
+  if (pvState.cross) bits.push('窗口跨分段，仅预览本分段部分');
+  if (span > PV_MAX_SEC) bits.push(`仅预览前 ${PV_MAX_SEC} 秒`);
+  if (pvState.offset > 1) {
+    bits.push(`起点已对齐到最近关键帧（提前 ${pvState.offset.toFixed(1)} 秒）`);
+  }
+  box.textContent = bits.join(' · ');
+}
+
+/* 弹幕原色转 CSS 色；过暗的颜色提亮成白色，避免在视频上看不清 */
+function pvColorOf(n) {
+  const v = Number(n) || 0;
+  if (!v) return '#ffffff';
+  const r = (v >> 16) & 255;
+  const g = (v >> 8) & 255;
+  const b = v & 255;
+  if (r + g + b < 90) return '#ffffff';
+  return `rgb(${r},${g},${b})`;
+}
+
+/* 按当前绝对时刻投放一条弹幕：先找空闲车道，全忙时挤最早空出的那条 */
+function pvSpawn(msg, abs, ctx) {
+  const base = Math.max(13, Math.min(20, Math.round(pvState.cw / 55)));
+  const fs = msg.type === 'danmaku' ? base : Math.round(base * 1.05);
+  let text = msg.text;
+  if (msg.type === 'super_chat') {
+    text = `【SC ¥${fmt.n(msg.price || 0)}】${msg.text}`;
+  } else if (msg.type === 'gift' && msg.uname) {
+    text = `${msg.uname} ${msg.text}`;
+  }
+  ctx.font = `600 ${fs}px ${PV_FONT}`;
+  const tw = ctx.measureText(text).width;
+  const lineH = fs * 1.45;
+  const lanes = Math.max(1, Math.floor((pvState.ch - 10) / lineH));
+  let lane = 0;
+  let earliest = Infinity;
+  for (let i = 0; i < lanes; i += 1) {
+    const freeAt = pvState.laneFree[i] || 0;
+    if (freeAt <= abs) { lane = i; earliest = -1; break; }
+    if (freeAt < earliest) { earliest = freeAt; lane = i; }
+  }
+  const speed = Math.max(1, pvState.cw) / PV_LIFE;
+  pvState.laneFree[lane] = abs + Math.min(5, (tw + 60) / speed);
+  pvState.items.push({
+    text, startAbs: abs, tw, lane, fs,
+    type: msg.type, color: msg.color,
+  });
+}
+
+const PV_FONT = 'system-ui, -apple-system, "Microsoft YaHei", sans-serif';
+
+/* 每帧推进：投放到期弹幕、按当前时刻计算横移位置并重绘 */
+function pvFrame() {
+  const v = $('#pvVideo');
+  const cv = $('#pvCanvas');
+  if (!v || !cv || $('#pvMask').hidden) { pvState.raf = 0; return; }
+  const ctx = cv.getContext('2d');
+  const abs = pvState.startTs + (v.currentTime || 0) - pvState.offset;
+  let guard = 0;
+  while (pvState.idx < pvState.msgs.length
+         && pvState.msgs[pvState.idx].ts <= abs && guard < 200) {
+    pvSpawn(pvState.msgs[pvState.idx], abs, ctx);
+    pvState.idx += 1;
+    guard += 1;
+  }
+  ctx.setTransform(pvState.dpr, 0, 0, pvState.dpr, 0, 0);
+  ctx.clearRect(0, 0, pvState.cw, pvState.ch);
+  const W = pvState.cw;
+  pvState.items = pvState.items.filter(
+    (it) => abs >= it.startAbs && abs - it.startAbs <= PV_LIFE + 0.5);
+  for (const it of pvState.items) {
+    const p = (abs - it.startAbs) / PV_LIFE;
+    const x = W - p * (W + it.tw);
+    const y = 8 + it.lane * it.fs * 1.45 + it.fs;
+    ctx.font = `600 ${it.fs}px ${PV_FONT}`;
+    ctx.lineWidth = Math.max(2, it.fs / 7);
+    ctx.strokeStyle = 'rgba(0,0,0,.72)';
+    ctx.strokeText(it.text, x, y);
+    ctx.fillStyle = it.type === 'super_chat' ? '#ffd76a'
+      : it.type === 'gift' ? '#7fe3ff' : pvColorOf(it.color);
+    ctx.fillText(it.text, x, y);
+  }
+  pvState.raf = requestAnimationFrame(pvFrame);
+}
+
+/* 拖动进度后按新时刻重置投放指针，已滚过的弹幕不再重放 */
+function pvOnSeeking() {
+  const v = $('#pvVideo');
+  const abs = pvState.startTs + (v.currentTime || 0) - pvState.offset;
+  let lo = 0;
+  let hi = pvState.msgs.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (pvState.msgs[mid].ts < abs - 0.5) lo = mid + 1;
+    else hi = mid;
+  }
+  pvState.idx = lo;
+  pvState.items = [];
+  pvState.laneFree = [];
+}
+
+/* 拉取窗口同期弹幕；失败只降级为纯视频，不阻断预览 */
+async function pvLoadDanmaku(seq) {
+  const span = Math.max(1, pvState.endSec - pvState.startSec);
+  const q = new URLSearchParams({
+    vup: pvState.vup,
+    session: pvState.session,
+    start_ts: String(Math.max(0, Math.floor(pvState.startTs - 8))),
+    end_ts: String(Math.ceil(pvState.startTs + span + 1)),
+    limit: '4000',
+  });
+  try {
+    const r = await api(`/api/videos/danmaku?${q.toString()}`);
+    if (seq !== pvState.seq) return;
+    pvState.msgs = (r.messages || []).slice()
+      .sort((a, b) => Number(a.ts) - Number(b.ts));
+    pvState.msgCount = pvState.msgs.length;
+    pvState.truncated = !!r.truncated;
+    pvState.dmError = '';
+    pvState.idx = 0;
+    pvUpdateHint();
+  } catch (err) {
+    if (seq !== pvState.seq) return;
+    pvState.msgs = [];
+    pvState.msgCount = 0;
+    pvState.truncated = false;
+    pvState.dmError = err.message;
+    pvUpdateHint();
+  }
+}
+
+/* 打开某个窗口的预览：先占位加载，视频元数据到齐后校准关键帧偏移 */
+async function openPreview(btn) {
+  const seq = pvInvalidate();
+  pvState.vup = btn.dataset.vup || '';
+  pvState.session = btn.dataset.session || '';
+  pvState.part = btn.dataset.part || '';
+  pvState.startSec = Number(btn.dataset.ss) || 0;
+  pvState.endSec = Number(btn.dataset.to) || 0;
+  pvState.startTs = Number(btn.dataset.startts) || 0;
+  pvState.cross = btn.dataset.cross === '1';
+  pvState.offset = 0;
+  pvState.msgs = [];
+  pvState.idx = 0;
+  pvState.items = [];
+  pvState.laneFree = [];
+  pvState.msgCount = -1;
+  pvState.truncated = false;
+  pvState.dmError = '';
+
+  $('#pvTitle').textContent = `高能窗口预览 · ${pvState.vup}`;
+  $('#pvMask').hidden = false;
+  $('#pvLoading').hidden = false;
+  $('#pvLoading').textContent = '正在准备预览…';
+  $('#pvHint').textContent = '';
+  const v = $('#pvVideo');
+  v.pause();
+  v.removeAttribute('src');
+  v.load();
+
+  const endSec = Math.min(pvState.endSec,
+    pvState.startSec + PV_MAX_SEC);
+  const q = new URLSearchParams({
+    vup: pvState.vup, session: pvState.session, part: pvState.part,
+    start_sec: String(pvState.startSec), end_sec: String(endSec),
+  });
+  v.src = `/api/videos/preview?${q.toString()}`;
+  v.load();
+  if (!pvState.raf) pvState.raf = requestAnimationFrame(pvFrame);
+  pvLoadDanmaku(seq);
+}
+
+function closePreview() {
+  pvInvalidate();
+  $('#pvMask').hidden = true;
+  const v = $('#pvVideo');
+  if (v) {
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+  }
+  if (pvState.raf) { cancelAnimationFrame(pvState.raf); pvState.raf = 0; }
+  pvState.msgs = [];
+  pvState.items = [];
+  pvState.laneFree = [];
+}
+
+$('#pvClose').addEventListener('click', closePreview);
+$('#pvMask').addEventListener('click', (e) => {
+  if (!e.target.closest('.pv-modal')) closePreview();
+});
+$('#pvVideo').addEventListener('loadedmetadata', () => {
+  const v = $('#pvVideo');
+  const expect = Math.max(0, pvState.endSec - pvState.startSec);
+  pvState.offset = Math.max(0,
+    Math.min(8, (v.duration || expect) - expect));
+  pvState.items = [];
+  pvState.idx = 0;
+  pvState.laneFree = [];
+  pvResizeCanvas();
+  pvUpdateHint();
+});
+$('#pvVideo').addEventListener('canplay', () => {
+  $('#pvLoading').hidden = true;
+});
+$('#pvVideo').addEventListener('error', () => {
+  const v = $('#pvVideo');
+  if ($('#pvMask').hidden || !v.getAttribute('src')) return;
+  $('#pvLoading').hidden = false;
+  $('#pvLoading').textContent =
+    '视频预览加载失败：编码可能不受浏览器支持，可改用「高级」里的本机播放器命令';
+});
+$('#pvVideo').addEventListener('seeking', pvOnSeeking);
+if (window.ResizeObserver) {
+  new ResizeObserver(() => {
+    if (!$('#pvMask').hidden) pvResizeCanvas();
+  }).observe($('#pvStage'));
+}
+
 $('#hlClose').addEventListener('click', closeHighlights);
 $('#hlMask').addEventListener('click', (e) => {
   if (e.target.id === 'hlMask') closeHighlights();
@@ -2601,6 +2934,11 @@ $('#hlRegenAss').addEventListener('click', async () => {
 $('#hlBody').addEventListener('click', async (e) => {
   if (e.target.closest('#hlAiRerun')) {
     if (confirm('重新分析会再次调用模型并产生费用，确定继续？')) runAi(true);
+    return;
+  }
+  const pvBtn = e.target.closest('[data-preview]');
+  if (pvBtn) {
+    openPreview(pvBtn);
     return;
   }
   const copyBtn = e.target.closest('[data-cmd]');
@@ -2709,7 +3047,7 @@ $('#logDirHint').addEventListener('click', async () => {
   } catch (err) { toast(err.message, 'err'); }
 });
 
-/* 设置页三处「生效路径」：点击在文件管理器中打开当前已生效的目录。
+/* 设置页「生效路径」：点击在文件管理器中打开当前已生效的目录。
    打开的是服务端已保存配置派生的目录（输入框中未保存的改动不会改变打开位置）；
    路径全部由服务端派生，接口不接受前端传参，防穿越。 */
 const EFF_PATH_API = {
@@ -2717,16 +3055,36 @@ const EFF_PATH_API = {
   logs: '/api/logs/open-folder',
   video: '/api/videos/open-folder',
   report: '/api/report/open-folder',
+  clipClean: '/api/videos/clips/clean/open-folder',
+  clipDanmaku: '/api/videos/clips/danmaku/open-folder',
 };
-document.addEventListener('click', async (e) => {
-  const el = e.target.closest('.eff-path');
-  if (!el) return;
+const effPathPending = new WeakSet();
+async function openEffPath(el) {
+  if (!el || effPathPending.has(el)) return;
   const url = EFF_PATH_API[el.dataset.open];
   if (!url) return;
+  effPathPending.add(el);
+  el.setAttribute('aria-disabled', 'true');
   try {
     const res = await api(url, { method: 'POST' });
     if (res && res.path) toast(`已打开：${res.path}`, 'ok', 3600);
-  } catch (err) { toast(err.message, 'err'); }
+  } catch (err) {
+    toast(err.message, 'err');
+  } finally {
+    effPathPending.delete(el);
+    el.removeAttribute('aria-disabled');
+  }
+}
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('.eff-path');
+  if (el) openEffPath(el);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const el = e.target.closest('.eff-path[role="button"]');
+  if (!el) return;
+  e.preventDefault();
+  openEffPath(el);
 });
 
 /* 设置 */
@@ -2786,6 +3144,7 @@ function fillSettings() {
   $('#swSc').checked = s.record_sc !== false;
   $('#swGifts').checked = !!s.record_gifts;
   $('#swEmoticon').checked = s.filter_pure_emoticon !== false;
+  $('#setTitleKeywords').value = s.title_include_keywords || '';
   $('#swModeration').checked = s.record_moderation !== false;
   $('#swAnon').checked = s.anonymize !== false;
   $('#swSanitize').checked = s.sanitize_text !== false;
@@ -2842,7 +3201,7 @@ function setSettingsDirty(v) {
 
 const SETTINGS_FIELDS = ['#setSess', '#setSalt', '#setDataDir', '#setLogDir',
   '#swAutoReport', '#setReportDir', '#setReportHook',
-  '#swSc', '#swGifts', '#swEmoticon', '#swModeration', '#swAnon', '#swSanitize', '#swAutoStart',
+  '#swSc', '#swGifts', '#swEmoticon', '#setTitleKeywords', '#swModeration', '#swAnon', '#swSanitize', '#swAutoStart',
   '#swAutostart', '#setPoll', '#setIdle', '#setUpdateSource',
   '#swVideoEnabled', '#setVideoQn', '#setVideoMinFree', '#setVideoDir',
   '#swClipAutoClean', '#setClipDirClean',
@@ -2871,6 +3230,7 @@ function collectSettingsPatch() {
     record_sc: $('#swSc').checked,
     record_gifts: $('#swGifts').checked,
     filter_pure_emoticon: $('#swEmoticon').checked,
+    title_include_keywords: $('#setTitleKeywords').value.trim(),
     record_moderation: $('#swModeration').checked,
     anonymize: $('#swAnon').checked,
     sanitize_text: $('#swSanitize').checked,
@@ -2906,7 +3266,7 @@ async function saveSettings() {
     fillSettings();          // 用服务端最终值重置表单 + 清除脏状态
     updateVideoDirEff();
     setSettingsDirty(false);
-    toast('设置已保存（部分开关对新启动的任务生效）', 'ok');
+    toast('设置已保存；切片开关与目录在下播时按最新值执行', 'ok', 3600);
     return true;
   } catch (err) {
     $('#saveResult').textContent = '❌ ' + err.message;

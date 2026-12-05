@@ -47,6 +47,8 @@ _STR_FIELDS = ("anon_salt", "data_dir", "records_subdir", "weak_subdir",
 _HOOK_STR_FIELDS = ("report_hook_cmd",)
 # AI 配置字符串字段单独成组：不参与目录名校验，仅做存取
 _LLM_STR_FIELDS = ("llm_base_url", "llm_api_key", "llm_model", "llm_mode")
+# 标题关键词是自由文本（逗号 / 换行分隔），同样不参与目录名校验
+_TITLE_STR_FIELDS = ("title_include_keywords",)
 # 更新源只做枚举校验，不参与目录名净化
 _SOURCE_STR_FIELDS = ("update_source",)
 
@@ -165,6 +167,8 @@ class Settings:
     record_moderation: bool = True       # 房管拉黑/禁言弱标签回捞
     anonymize: bool = True               # uid 哈希 + 用户名掩码
     sanitize_text: bool = True           # 链接/@/QQ/UID/手机号脱敏
+    # 按直播标题过滤场次：逗号 / 分号 / 换行分隔的关键词，空=不过滤
+    title_include_keywords: str = ""
     # 视频录制（附加功能，默认关闭；还需房间自身 record_video 开关同时打开）
     video_enabled: bool = False
     video_qn: int = 10000                # 期望画质；游客/无权限时 B 站自动降档
@@ -319,6 +323,7 @@ class SettingsStore:
                 raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
                 for k in (*_BOOL_FIELDS, *_INT_FIELDS, *_STR_FIELDS,
                           *_HOOK_STR_FIELDS, *_LLM_STR_FIELDS,
+                          *_TITLE_STR_FIELDS,
                           *_SOURCE_STR_FIELDS, "sessdata"):
                     if k in raw:
                         kwargs[k] = raw[k]
@@ -398,6 +403,9 @@ class SettingsStore:
                                   .strip('"').strip())
         if patch.get("report_hook_cmd") is not None:
             s.report_hook_cmd = str(patch["report_hook_cmd"]).strip()
+        if patch.get("title_include_keywords") is not None:
+            s.title_include_keywords = str(
+                patch["title_include_keywords"]).strip()
         for k in ("records_subdir", "weak_subdir", "video_subdir"):
             if patch.get(k) is not None:
                 v = str(patch[k]).strip().replace("\\", "/").strip("/")

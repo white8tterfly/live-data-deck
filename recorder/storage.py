@@ -147,3 +147,60 @@ def append_moderation(out_dir: Path, vup: str, rec: dict) -> Path:
     with out_file.open("a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     return out_file
+
+
+def read_records_range(path: Path, start_ts: float, end_ts: float,
+                       limit: int) -> dict:
+    """按时间区间读取一场 jsonl 里的弹幕 / SC / 礼物，供高能窗口页内预览。
+
+    文件按写入顺序追加，时间戳基本单调；命中上限后立即停止扫描，避免长场次
+    为了统计数据把整个文件读完。返回 {messages, truncated}，消息字段已裁剪：
+    ts / type / text / uname / price（SC 金额）/ color（弹幕原色）。
+    文件不存在抛 FileNotFoundError，读取失败抛 OSError。
+    """
+    messages: list[dict] = []
+    truncated = False
+    with path.open("r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            kind = rec.get("_type")
+            if kind not in ("danmaku", "super_chat", "gift"):
+                continue
+            try:
+                ts = int(rec.get("ts") or 0)
+            except (TypeError, ValueError):
+                continue
+            if ts < start_ts or ts > end_ts:
+                continue
+            text = str(rec.get("text") or "").strip()
+            if kind == "gift":
+                text = f"赠送 {rec.get('gift_name') or '礼物'} ×{rec.get('num') or 1}"
+            if not text:
+                continue
+            item = {"ts": ts, "type": kind, "text": text[:120],
+                    "uname": str(rec.get("uname_anon") or "")[:40]}
+            if kind == "super_chat":
+                try:
+                    item["price"] = float(rec.get("price_rmb") or 0)
+                except (TypeError, ValueError):
+                    item["price"] = 0.0
+            if kind == "danmaku":
+                try:
+                    color = int(rec.get("color") or 0)
+                except (TypeError, ValueError):
+                    color = 0
+                if color > 0:
+                    item["color"] = color
+            messages.append(item)
+            if len(messages) >= limit:
+                truncated = True
+                break
+    return {"messages": messages, "truncated": truncated}
