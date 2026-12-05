@@ -1,0 +1,888 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>直播数据舱 · 动效战报原型</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --page: #07090e;
+    --panel: #171b26;
+    --border: #272e40;
+    --text: #e9ecf3;
+    --text2: #a6aec2;
+    --text3: #6b7488;
+    --primary: #fb7299;
+  }
+  * { box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; margin: 0; }
+  body {
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 50% 0%, rgba(251, 114, 153, .08), transparent 42%),
+      var(--page);
+    color: var(--text);
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  }
+  button, input { font: inherit; }
+  button {
+    min-width: 72px;
+    height: 38px;
+    padding: 0 14px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: #171b26;
+    color: var(--text2);
+    cursor: pointer;
+  }
+  button:hover { border-color: #3b465e; color: var(--text); }
+  button:active { transform: translateY(1px); }
+  button:focus-visible, input:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+  .preview {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 16px;
+  }
+  .stage {
+    height: min(calc(100vh - 128px), calc((100vw - 32px) * 16 / 9));
+    aspect-ratio: 9 / 16;
+    flex: none;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, .06);
+    border-radius: 18px;
+    background: #0d0f15;
+    box-shadow: 0 24px 80px rgba(0, 0, 0, .45);
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+  .controls {
+    width: min(calc((100vh - 128px) * 9 / 16), calc(100vw - 32px));
+    flex: none;
+    display: grid;
+    grid-template-columns: auto auto auto 1fr;
+    gap: 10px;
+    align-items: center;
+    padding: 10px 12px 12px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: rgba(23, 27, 38, .92);
+  }
+  .timecode {
+    justify-self: end;
+    color: var(--text3);
+    font: 13px/1 Consolas, "Microsoft YaHei", monospace;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .seek {
+    grid-column: 1 / -1;
+    width: 100%;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--primary);
+    cursor: pointer;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  body.record .preview { gap: 0; padding: 0; }
+  body.record .stage {
+    height: min(100vh, calc(100vw * 16 / 9));
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  body.record .controls { display: none; }
+  [hidden] { display: none !important; }
+  @media (max-width: 520px) {
+    .preview { padding: 8px; gap: 8px; }
+    .stage { height: min(calc(100vh - 116px), calc((100vw - 16px) * 16 / 9)); }
+    .controls {
+      width: min(calc((100vh - 116px) * 9 / 16), calc(100vw - 16px));
+      gap: 7px;
+      padding: 8px;
+    }
+    button { min-width: 0; padding: 0 10px; font-size: 13px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    button { transition: none; }
+  }
+</style>
+</head>
+<body>
+<main class="preview">
+  <div class="stage" id="stage">
+    <canvas id="canvas" width="1080" height="1920" role="img"
+      aria-label="演示直播单场战报，包含六项指标、人气曲线、弹幕分布和贡献榜单；峰值人气二十五万零九百二十一"></canvas>
+  </div>
+  <div class="controls" id="controls" aria-label="战报播放控制">
+    <button type="button" id="play">暂停</button>
+    <button type="button" id="restart">重播</button>
+    <button type="button" id="last">终帧</button>
+    <span class="timecode" id="timecode">00:00 / 00:22</span>
+    <input class="seek" id="seek" type="range" min="0" max="659" value="0"
+      step="1" aria-label="播放进度">
+  </div>
+  <p class="sr-only">本页为动效原型，全部数据均为示例。弹幕总数一万二千八百四十六条，
+    发言观众一千二百八十四人，峰值人气二十五万零九百二十一，总营收八千六百四十二元。</p>
+  <noscript>此动效原型需要启用 JavaScript；所有画面均在本地 Canvas 绘制，不会上传数据。</noscript>
+</main>
+
+<script>
+(() => {
+  'use strict';
+
+  const W = 1080;
+  const H = 1920;
+  const M = 72;
+  const CW = W - M * 2;
+  const FPS = 30;
+  const DURATION = 22;
+  const FRAMES = FPS * DURATION;
+  const LAST = FRAMES - 1;
+  const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
+  const NUM_FONT = 'Consolas, "Microsoft YaHei", monospace';
+  const COLORS = {
+    bg: '#0D0F15', panel: '#171B26', panel2: '#1D2230', border: '#272E40',
+    text: '#E9ECF3', text2: '#A6AEC2', text3: '#6B7488',
+    primary: '#FB7299', gold: '#F6B93B', blue: '#5B9DFF', red: '#FF5C7C'
+  };
+
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const playButton = document.getElementById('play');
+  const restartButton = document.getElementById('restart');
+  const lastButton = document.getElementById('last');
+  const seek = document.getElementById('seek');
+  const timecode = document.getElementById('timecode');
+  const params = new URLSearchParams(location.search);
+
+  function mulberry32(seed) {
+    return function random() {
+      let t = seed += 0x6D2B79F5;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  const random = mulberry32(20261204);
+  const curve = [];
+  for (let i = 0; i < 96; i += 1) {
+    const wave = Math.sin(i / 7.2) * 13000 + Math.cos(i / 13) * 9000;
+    const drift = i * 780;
+    const peak = 142000 * Math.exp(-Math.pow((i - 63) / 6.5, 2));
+    const noise = (random() - 0.5) * 10000;
+    curve.push(Math.max(18000, Math.round(48000 + drift + wave + peak + noise)));
+  }
+  const peakValue = Math.max(...curve);
+  const peakIndex = curve.indexOf(peakValue);
+
+  const bars = [];
+  for (let i = 0; i < 48; i += 1) {
+    const wave = 90 + Math.sin(i / 5.4) * 42 + Math.cos(i / 2.7) * 24;
+    const event = 300 * Math.exp(-Math.pow((i - 31) / 3.2, 2));
+    bars.push(Math.max(12, Math.round(wave + event + random() * 36)));
+  }
+  const barMax = Math.max(...bars);
+  const barPeakIndex = bars.indexOf(barMax);
+
+  const cards = [
+    { label: '弹幕总数', value: 12846, color: 'text', format: 'int' },
+    { label: '发言观众', value: 1284, color: 'text', format: 'int' },
+    { label: '峰值人气', value: peakValue, color: 'primary', format: 'int' },
+    { label: '峰值房间观众', value: 6420, color: 'blue', format: 'int' },
+    { label: '总营收', value: 8642, color: 'gold', format: 'money' },
+    { label: '互动速率', value: 32.4, color: 'blue', format: 'rate' }
+  ];
+
+  const topTexts = [
+    ['这个曲线太顶了', 42],
+    ['哈哈哈哈哈', 38],
+    ['新高能来了', 31],
+    ['晚上好晚上好', 24],
+    ['数据舱有点东西', 19]
+  ];
+  const topSc = [
+    ['星海', 1280],
+    ['清风', 666],
+    ['主播加油', 520],
+    ['数据舱', 233],
+    ['匿名观众', 100]
+  ];
+
+  function clamp(v, lo = 0, hi = 1) {
+    return Math.min(hi, Math.max(lo, v));
+  }
+
+  function progress(t, start, duration) {
+    return clamp((t - start) / Math.max(0.0001, duration));
+  }
+
+  function easeOutQuint(p) {
+    return 1 - Math.pow(1 - p, 5);
+  }
+
+  function easeInOutCubic(p) {
+    return p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+  }
+
+  function easeOutCubic(p) {
+    return 1 - Math.pow(1 - p, 3);
+  }
+
+  function hexRgb(hex) {
+    const h = hex.replace('#', '');
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16),
+      parseInt(h.slice(4, 6), 16)];
+  }
+
+  function rgba(hex, a) {
+    const [r, g, b] = hexRgb(hex);
+    return `rgba(${r},${g},${b},${a})`;
+  }
+
+  function comma(v) {
+    return Math.round(v).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+
+  function compact(v) {
+    return `${(v / 10000).toFixed(1)}万`;
+  }
+
+  function formatValue(v, kind) {
+    if (kind === 'money') return `¥${comma(v)}`;
+    if (kind === 'rate') return `${v.toFixed(1)} 条/分`;
+    if (kind === 'compact') return compact(v);
+    return comma(v);
+  }
+
+  function font(size, weight = 400, numeric = false) {
+    ctx.font = `${weight} ${size}px ${numeric ? NUM_FONT : FONT}`;
+  }
+
+  function write(text, x, y, size, color, weight = 400, align = 'left', numeric = false) {
+    font(size, weight, numeric);
+    ctx.fillStyle = color;
+    ctx.textAlign = align;
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(text, x, y);
+  }
+
+  function fitWrite(text, x, y, maxWidth, startSize, minSize, color,
+                   weight = 400, align = 'left', numeric = false) {
+    let size = startSize;
+    while (size > minSize) {
+      font(size, weight, numeric);
+      if (ctx.measureText(text).width <= maxWidth) break;
+      size -= 1;
+    }
+    write(text, x, y, size, color, weight, align, numeric);
+  }
+
+  function roundPath(x, y, w, h, r) {
+    const radius = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.lineTo(x + w - radius, y);
+    ctx.arcTo(x + w, y, x + w, y + radius, radius);
+    ctx.lineTo(x + w, y + h - radius);
+    ctx.arcTo(x + w, y + h, x + w - radius, y + h, radius);
+    ctx.lineTo(x + radius, y + h);
+    ctx.arcTo(x, y + h, x, y + h - radius, radius);
+    ctx.lineTo(x, y + radius);
+    ctx.arcTo(x, y, x + radius, y, radius);
+    ctx.closePath();
+  }
+
+  function panel(x, y, w, h, r = 16) {
+    roundPath(x, y, w, h, r);
+    ctx.fillStyle = COLORS.panel;
+    ctx.fill();
+    ctx.strokeStyle = COLORS.border;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  function section(t, start, draw) {
+    const p = easeOutQuint(progress(t, start, 0.58));
+    if (p <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = p;
+    ctx.translate(0, 18 * (1 - p));
+    draw(p);
+    ctx.restore();
+  }
+
+  function timeLabel(minutes) {
+    const total = 19 * 60 + Math.round(minutes);
+    const hh = Math.floor(total / 60) % 24;
+    const mm = total % 60;
+    return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  }
+
+  const background = document.createElement('canvas');
+  background.width = W;
+  background.height = H;
+  const bg = background.getContext('2d');
+
+  function paintBackground() {
+    bg.fillStyle = COLORS.bg;
+    bg.fillRect(0, 0, W, H);
+    const glow = bg.createRadialGradient(880, 80, 20, 880, 80, 620);
+    glow.addColorStop(0, rgba(COLORS.primary, 0.11));
+    glow.addColorStop(1, rgba(COLORS.primary, 0));
+    bg.fillStyle = glow;
+    bg.fillRect(0, 0, W, 900);
+
+    bg.strokeStyle = rgba(COLORS.border, 0.34);
+    bg.lineWidth = 1;
+    for (let x = M; x <= W - M; x += 72) {
+      bg.beginPath();
+      bg.moveTo(x, 0);
+      bg.lineTo(x, H);
+      bg.stroke();
+    }
+    for (let y = 72; y < H; y += 72) {
+      bg.beginPath();
+      bg.moveTo(0, y);
+      bg.lineTo(W, y);
+      bg.stroke();
+    }
+  }
+
+  function drawHeader(t) {
+    const p = easeOutQuint(progress(t, 0.15, 1.25));
+    if (p <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = p;
+    ctx.translate(0, -14 * (1 - p));
+
+    write('直播数据舱 · 单场战报', M, 78, 16, COLORS.primary, 700);
+    write('示例场次 / 本地生成', W - M, 78, 14, COLORS.text3, 400, 'right');
+
+    const coverP = easeOutCubic(progress(t, 0.2, 1.6));
+    const cx = 790;
+    const cy = 104;
+    const cw = 218;
+    const ch = 132;
+    ctx.save();
+    ctx.translate(cx + cw / 2, cy + ch / 2);
+    const scale = 1.055 - 0.055 * coverP;
+    ctx.scale(scale, scale);
+    ctx.translate(-cx - cw / 2, -cy - ch / 2);
+    roundPath(cx, cy, cw, ch, 14);
+    ctx.clip();
+    const grad = ctx.createLinearGradient(cx, cy, cx + cw, cy + ch);
+    grad.addColorStop(0, '#3B2030');
+    grad.addColorStop(1, '#1B263C');
+    ctx.fillStyle = grad;
+    ctx.fillRect(cx, cy, cw, ch);
+    ctx.strokeStyle = rgba(COLORS.primary, 0.75);
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    const points = [18, 42, 30, 76, 54, 58, 82, 88, 112, 46, 142, 66, 174, 34, 202, 52];
+    points.forEach((offset, i) => {
+      const px = cx + 10 + i * 13;
+      const py = cy + ch - offset - 18;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+    ctx.fillStyle = rgba(COLORS.text, 0.9);
+    ctx.beginPath();
+    ctx.arc(cx + cw - 24, cy + 24, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    const titleLines = ['今晚一起聊聊', '数据舱与新版本'];
+    titleLines.forEach((line, i) => {
+      write(line, M, 132 + i * 56, 42, COLORS.text, 700);
+    });
+    write('主播：星海演播室　房间号 21452505', M, 252, 18, COLORS.text2);
+    write('2026-12-04　直播时长 108 分钟　开播 19:00', M, 284, 16, COLORS.text3);
+    ctx.restore();
+  }
+
+  function drawCards(t) {
+    const start = 2.8;
+    const gap = 16;
+    const ch = 126;
+    const cols = 3;
+    const cw = (CW - gap * (cols - 1)) / cols;
+    cards.forEach((card, i) => {
+      const local = start + i * 0.1;
+      const shellP = easeOutQuint(progress(t, 1.2 + i * 0.05, 0.55));
+      if (shellP <= 0) return;
+      const row = Math.floor(i / cols);
+      const col = i % cols;
+      const x = M + col * (cw + gap);
+      const y = 320 + row * (ch + gap);
+      ctx.save();
+      ctx.globalAlpha = shellP;
+      ctx.translate(0, 16 * (1 - shellP));
+      panel(x, y, cw, ch, 14);
+      write(card.label, x + 22, y + 34, 15, COLORS.text3);
+      const color = COLORS[card.color];
+      ctx.fillStyle = rgba(color, 0.65);
+      ctx.fillRect(x + 22, y + 48, 28, 3);
+      const p = easeOutQuint(progress(t, local, 0.55));
+      if (p > 0) {
+        const countP = easeOutQuint(progress(t, local + 0.18, 1.65));
+        const value = card.value * countP;
+        ctx.globalAlpha = shellP * p;
+        fitWrite(formatValue(value, card.format), x + 22, y + 94,
+          cw - 44, 40, 23, color, 700, 'left', true);
+      }
+      ctx.restore();
+    });
+  }
+
+  function drawCurve(t) {
+    const y = 612;
+    const h = 392;
+    section(t, 1.15, () => {
+      panel(M, y, CW, h);
+      write('人气曲线', M + 28, y + 43, 22, COLORS.text, 700);
+      write('人气为平台加权指标，非真实独立人数', W - M - 28, y + 41,
+        13, COLORS.text3, 400, 'right');
+    });
+
+    const revealP = easeInOutCubic(progress(t, 8.35, 4.15));
+    const px = M + 82;
+    const py = y + 92;
+    const pw = CW - 112;
+    const ph = 206;
+    const max = 300000;
+
+    ctx.save();
+    ctx.globalAlpha = easeOutQuint(progress(t, 1.55, 0.5));
+    ctx.strokeStyle = COLORS.border;
+    ctx.lineWidth = 1;
+    ctx.font = `13px ${FONT}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i <= 4; i += 1) {
+      const gy = py + ph - (i / 4) * ph;
+      ctx.beginPath();
+      ctx.moveTo(px, gy);
+      ctx.lineTo(px + pw, gy);
+      ctx.stroke();
+      const value = max * i / 4;
+      const label = value >= 10000 ? `${(value / 10000).toFixed(value % 10000 ? 1 : 0)}万` : '0';
+      ctx.fillStyle = COLORS.text3;
+      ctx.fillText(label, px - 14, gy);
+    }
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    for (let i = 0; i < 5; i += 1) {
+      const tx = px + pw * i / 4;
+      ctx.fillStyle = COLORS.text3;
+      ctx.font = `13px ${NUM_FONT}`;
+      ctx.fillText(timeLabel(108 * i / 4), tx, py + ph + 30);
+    }
+    ctx.restore();
+
+    const coords = curve.map((v, i) => ({
+      x: px + pw * i / (curve.length - 1),
+      y: py + ph - (v / max) * ph
+    }));
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(px - 4, py - 18, (pw + 8) * revealP, ph + 34);
+    ctx.clip();
+
+    const area = ctx.createLinearGradient(0, py, 0, py + ph);
+    area.addColorStop(0, rgba(COLORS.blue, 0.26));
+    area.addColorStop(1, rgba(COLORS.blue, 0.015));
+    ctx.beginPath();
+    ctx.moveTo(coords[0].x, py + ph);
+    coords.forEach((p) => ctx.lineTo(p.x, p.y));
+    ctx.lineTo(coords[coords.length - 1].x, py + ph);
+    ctx.closePath();
+    ctx.fillStyle = area;
+    ctx.fill();
+
+    ctx.beginPath();
+    coords.forEach((p, i) => {
+      if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+    });
+    ctx.strokeStyle = COLORS.blue;
+    ctx.lineWidth = 3.5;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.restore();
+
+    const headIndex = Math.min(curve.length - 1,
+      Math.floor(revealP * (curve.length - 1)));
+    if (revealP < 1) {
+      const head = coords[headIndex];
+      ctx.beginPath();
+      ctx.arc(head.x, head.y, 5, 0, Math.PI * 2);
+      ctx.fillStyle = COLORS.text;
+      ctx.fill();
+    }
+
+    const peakFraction = peakIndex / (curve.length - 1);
+    const peakP = progress(revealP, peakFraction, 0.035);
+    if (peakP > 0) {
+      const peak = coords[peakIndex];
+      const age = t - (8.35 + 4.15 * peakFraction);
+      if (age >= 0 && age < 1.15) {
+        const ringP = age / 1.15;
+        ctx.beginPath();
+        ctx.arc(peak.x, peak.y, 8 + ringP * 28, 0, Math.PI * 2);
+        ctx.strokeStyle = rgba(COLORS.red, (1 - ringP) * 0.55);
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      ctx.globalAlpha = easeOutCubic(peakP);
+      ctx.beginPath();
+      ctx.arc(peak.x, peak.y, 7, 0, Math.PI * 2);
+      ctx.fillStyle = COLORS.red;
+      ctx.fill();
+      ctx.strokeStyle = COLORS.text;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      const label = `峰值 ${comma(peakValue)}`;
+      font(15, 700, true);
+      const tw = ctx.measureText(label).width;
+      const lx = clamp(peak.x - tw / 2 - 12, px, px + pw - tw - 24);
+      const ly = Math.max(py + 24, peak.y - 24);
+      roundPath(lx, ly - 22, tw + 24, 32, 8);
+      ctx.fillStyle = rgba(COLORS.red, 0.14);
+      ctx.fill();
+      write(label, lx + 12, ly, 15, COLORS.red, 700, 'left', true);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function drawBars(t) {
+    const y = 1028;
+    const h = 330;
+    section(t, 1.3, () => {
+      panel(M, y, CW, h);
+      write('弹幕分钟分布', M + 28, y + 43, 22, COLORS.text, 700);
+      write('按每分钟弹幕条数统计', W - M - 28, y + 41,
+        13, COLORS.text3, 400, 'right');
+    });
+
+    const base = 13.25;
+    const px = M + 30;
+    const py = y + 88;
+    const pw = CW - 60;
+    const ph = 164;
+    const slot = pw / bars.length;
+    const bw = Math.max(4, slot * 0.58);
+
+    ctx.save();
+    ctx.globalAlpha = easeOutQuint(progress(t, 1.7, 0.5));
+    ctx.strokeStyle = COLORS.border;
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 3; i += 1) {
+      const gy = py + ph - i * ph / 3;
+      ctx.beginPath();
+      ctx.moveTo(px, gy);
+      ctx.lineTo(px + pw, gy);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    bars.forEach((value, i) => {
+      const p = easeOutQuint(progress(t, base + i * 0.038, 0.62));
+      if (p <= 0) return;
+      const bh = value / barMax * ph * p;
+      const bx = px + i * slot + (slot - bw) / 2;
+      const by = py + ph - bh;
+      ctx.fillStyle = i === barPeakIndex ? COLORS.red : COLORS.blue;
+      ctx.globalAlpha = i === barPeakIndex ? 1 : 0.72;
+      roundPath(bx, by, bw, bh, Math.min(4, bw / 2));
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    });
+
+    ctx.save();
+    ctx.globalAlpha = easeOutQuint(progress(t, 1.75, 0.5));
+    for (let i = 0; i < 5; i += 1) {
+      const tx = px + pw * i / 4;
+      write(timeLabel(108 * i / 4), tx, py + ph + 29, 13,
+        COLORS.text3, 400, 'center', true);
+    }
+    ctx.restore();
+
+    const labelP = easeOutQuint(progress(t, 16.0, 0.55));
+    if (labelP > 0) {
+      const peak = bars[barPeakIndex];
+      const bx = px + barPeakIndex * slot + slot / 2;
+      const by = py + ph - peak / barMax * ph;
+      ctx.save();
+      ctx.globalAlpha = labelP;
+      write(`峰值 ${peak} 条/分`, bx, Math.max(y + 70, by - 12), 14,
+        COLORS.red, 700, 'center', true);
+      ctx.restore();
+    }
+  }
+
+  function drawRankPanel(t, x, title, rows, isSc, start) {
+    const y = 1382;
+    const w = (CW - 20) / 2;
+    const h = 352;
+    section(t, 1.45 + (isSc ? 0.1 : 0), () => {
+      panel(x, y, w, h, 16);
+      write(title, x + 24, y + 42, 21, COLORS.text, 700);
+    });
+
+    rows.forEach((row, i) => {
+      const p = easeOutQuint(progress(t, start + 0.22 + i * 0.1, 0.5));
+      if (p <= 0) return;
+      const top = y + 74 + i * 48;
+      ctx.save();
+      ctx.globalAlpha = p;
+      ctx.translate(12 * (1 - p), 0);
+      write(String(i + 1).padStart(2, '0'), x + 24, top + 25, 14,
+        i < 3 ? COLORS.primary : COLORS.text3, 700, 'left', true);
+      const name = Array.isArray(row) ? row[0] : row;
+      const value = Array.isArray(row) ? row[1] : null;
+      fitWrite(name, x + 62, top + 25, w - 150, 16, 12,
+        COLORS.text2, 400);
+      if (value !== null) {
+        const valueText = isSc ? `¥${comma(value)}` : `×${value}`;
+        write(valueText, x + w - 22, top + 25, 14,
+          isSc ? COLORS.gold : COLORS.text3, 700, 'right', true);
+      }
+      ctx.strokeStyle = rgba(COLORS.border, 0.6);
+      ctx.beginPath();
+      ctx.moveTo(x + 24, top + 39);
+      ctx.lineTo(x + w - 24, top + 39);
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    const footP = easeOutQuint(progress(t, start + 0.8, 0.5));
+    if (footP > 0) {
+      ctx.save();
+      ctx.globalAlpha = footP;
+      write(isSc ? 'SC 按人民币金额排序' : '重复弹幕合并计数',
+        x + 24, y + 330, 12, COLORS.text3);
+      ctx.restore();
+    }
+  }
+
+  function drawFooter(t) {
+    const p = easeOutQuint(progress(t, 0.6, 1.1));
+    if (p <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = p;
+    ctx.strokeStyle = COLORS.border;
+    ctx.beginPath();
+    ctx.moveTo(M, 1762);
+    ctx.lineTo(W - M, 1762);
+    ctx.stroke();
+    write('直播数据舱 Live Data Deck · 动效原型（全部为示例数据）',
+      M, 1794, 14, COLORS.text2);
+    write('营收口径：SC + 金礼物（金瓜子÷1000），免费礼物不计',
+      M, 1820, 13, COLORS.text3);
+    write('LOCAL / OFFLINE', W - M, 1794, 12, COLORS.text3,
+      400, 'right', true);
+    ctx.restore();
+  }
+
+  function drawFrame(frame) {
+    const index = clamp(Math.floor(Number(frame) || 0), 0, LAST);
+    const t = index / FPS;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.shadowBlur = 0;
+    ctx.shadowColor = 'transparent';
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(background, 0, 0);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+
+    drawHeader(t);
+    drawCards(t);
+    drawCurve(t);
+    drawBars(t);
+    drawRankPanel(t, M, '高频弹幕 Top5', topTexts, false, 17.4);
+    drawRankPanel(t, M + (CW - 20) / 2 + 20, 'SC 贡献 Top5', topSc, true, 17.55);
+    drawFooter(t);
+    return index;
+  }
+
+  paintBackground();
+
+  let current = 0;
+  let playing = false;
+  let rafId = 0;
+  let lastTimestamp = 0;
+  let ready = false;
+  let resolveReady;
+  const readyPromise = new Promise((resolve) => { resolveReady = resolve; });
+
+  function formatTime(seconds) {
+    const s = Math.floor(seconds);
+    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  function syncControls() {
+    seek.max = String(LAST);
+    seek.value = String(current);
+    playButton.textContent = playing ? '暂停' : '播放';
+    timecode.textContent = `${formatTime(current / FPS)} / ${formatTime(DURATION)}`;
+  }
+
+  function stopRaf() {
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = 0;
+    lastTimestamp = 0;
+  }
+
+  function pause() {
+    playing = false;
+    stopRaf();
+    syncControls();
+  }
+
+  function tick(timestamp) {
+    if (!playing) return;
+    if (!lastTimestamp) lastTimestamp = timestamp;
+    const delta = Math.min(0.1, (timestamp - lastTimestamp) / 1000);
+    lastTimestamp = timestamp;
+    const next = current + delta * FPS;
+    if (next >= LAST) {
+      current = LAST;
+      drawFrame(current);
+      pause();
+      return;
+    }
+    current = next;
+    drawFrame(Math.floor(current));
+    syncControls();
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function play() {
+    if (current >= LAST) current = 0;
+    playing = true;
+    lastTimestamp = 0;
+    syncControls();
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function togglePlay() {
+    if (playing) pause(); else play();
+  }
+
+  function renderFrame(frame) {
+    pause();
+    current = clamp(Math.floor(Number(frame) || 0), 0, LAST);
+    drawFrame(current);
+    syncControls();
+    return current;
+  }
+
+  function seekSeconds(seconds) {
+    return renderFrame(clamp(Math.round(Number(seconds) * FPS), 0, LAST));
+  }
+
+  playButton.addEventListener('click', togglePlay);
+  restartButton.addEventListener('click', () => {
+    renderFrame(0);
+    play();
+  });
+  lastButton.addEventListener('click', () => renderFrame(LAST));
+  seek.addEventListener('input', () => renderFrame(Number(seek.value)));
+  document.addEventListener('keydown', (event) => {
+    const typing = event.target instanceof HTMLInputElement ||
+      event.target instanceof HTMLTextAreaElement ||
+      event.target instanceof HTMLSelectElement;
+    if (typing) return;
+    if (event.code === 'Space' && !(event.target instanceof HTMLButtonElement)) {
+      event.preventDefault();
+      togglePlay();
+    } else if (event.key.toLowerCase() === 'r') {
+      event.preventDefault();
+      renderFrame(0);
+      play();
+    }
+  });
+
+  if (params.get('record') === '1') document.body.classList.add('record');
+
+  const frameParam = Number.parseInt(params.get('frame'), 10);
+  const timeParam = Number.parseFloat(params.get('t'));
+  const validFrame = params.has('frame') && Number.isFinite(frameParam) && frameParam >= 0;
+  const validTime = params.has('t') && Number.isFinite(timeParam) && timeParam >= 0;
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const fullMotion = params.get('motion') === 'full';
+
+  if (validFrame) {
+    renderFrame(frameParam);
+  } else if (validTime) {
+    seekSeconds(timeParam);
+  } else if (reduced && !fullMotion) {
+    renderFrame(LAST);
+  } else if (params.get('play') === '0') {
+    renderFrame(0);
+  } else {
+    renderFrame(0);
+    play();
+  }
+
+  window.LDDReport = {
+    fps: FPS,
+    duration: DURATION,
+    frames: FRAMES,
+    width: W,
+    height: H,
+    get ready() { return ready; },
+    get frame() { return Math.floor(current); },
+    get playing() { return playing; },
+    readyPromise,
+    renderFrame,
+    seekSeconds,
+    play,
+    pause,
+    toDataURL() {
+      drawFrame(Math.floor(current));
+      return canvas.toDataURL('image/png');
+    },
+    getState() {
+      return { frame: Math.floor(current), fps: FPS, frames: FRAMES,
+        time: current / FPS, playing, ready };
+    }
+  };
+
+  document.documentElement.dataset.reportReady = '0';
+  document.fonts.ready.then(() => {
+    drawFrame(Math.floor(current));
+    ready = true;
+    document.documentElement.dataset.reportReady = '1';
+    resolveReady(window.LDDReport);
+  }).catch(() => {
+    ready = true;
+    document.documentElement.dataset.reportReady = '1';
+    resolveReady(window.LDDReport);
+  });
+})();
+</script>
+</body>
+</html>
