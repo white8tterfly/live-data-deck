@@ -71,7 +71,8 @@ def test_restart_command_source(monkeypatch):
     assert cmd[0] == sys.executable
     assert cmd[1].endswith("run.py")
     assert cmd[2:] == ["--restart-helper", "4321",
-                       "--host", "0.0.0.0", "--port", "9001"]
+                       "--host", "0.0.0.0", "--port", "9001",
+                       "--no-startup-window"]
 
 
 @pytest.mark.tc("TC-RSB-I03")
@@ -80,7 +81,8 @@ def test_restart_command_frozen(monkeypatch):
     monkeypatch.setattr(sys, "executable", r"C:\App\LiveDataDeck.exe")
     cmd = run._restart_command(4321, "127.0.0.1", 8787)
     assert cmd == [r"C:\App\LiveDataDeck.exe", "--restart-helper", "4321",
-                   "--host", "127.0.0.1", "--port", "8787"]
+                   "--host", "127.0.0.1", "--port", "8787",
+                   "--no-startup-window"]
 
 
 @pytest.mark.tc("TC-RSB-I02", "TC-RSB-I03")
@@ -131,8 +133,9 @@ def test_helper_launches_with_no_browser_after_wait(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(run.subprocess, "Popen", fake_popen)
     assert run._run_restart_helper(123, "127.0.0.1", 8799) == 0
-    assert seen["cmd"][-5:-1] == ["--host", "127.0.0.1", "--port", "8799"]
+    assert seen["cmd"][-6:-2] == ["--host", "127.0.0.1", "--port", "8799"]
     assert "--no-browser" in seen["cmd"]
+    assert "--no-startup-window" in seen["cmd"]
     assert "--restart-helper" not in seen["cmd"]
     assert seen["cwd"] == str(tmp_path)
 

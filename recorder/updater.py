@@ -859,7 +859,7 @@ finally {
 }
 
 if (Test-Path -LiteralPath $exePath) {
-    Start-Process -FilePath $exePath -WorkingDirectory $InstallDir
+    Start-Process -FilePath $exePath -ArgumentList '--no-startup-window' -WorkingDirectory $InstallDir
     Write-Log "restarted $ExeName"
 }
 # 新版本起来以后再删旧目录，缩短停机窗口

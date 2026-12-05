@@ -11,6 +11,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .startup import no_window_kwargs
+
 
 @functools.lru_cache(maxsize=1)
 def find_ffmpeg() -> dict | None:
@@ -21,7 +23,7 @@ def find_ffmpeg() -> dict | None:
     try:
         # Windows 下若 ffmpeg 为 .bat 之类需 shell=False；which 命中的均为可直接执行体
         p = subprocess.run([exe, "-version"], capture_output=True,
-                           timeout=8, text=True, errors="replace")
+                           timeout=8, text=True, errors="replace", **no_window_kwargs())
     except (OSError, subprocess.SubprocessError):
         return {"path": exe, "version": ""}
     first = (p.stdout or p.stderr or "").splitlines()
@@ -65,7 +67,7 @@ def make_preview(src: Path, dst: Path, start_sec: float,
     ]
     try:
         p = subprocess.run(copy_cmd, capture_output=True, timeout=120,
-                           text=True, errors="replace")
+                           text=True, errors="replace", **no_window_kwargs())
         if p.returncode != 0:
             # 源编码不被 MP4 接受时退到低码率重编码；预览优先「能播」而非画质
             reenc_cmd = base + [
@@ -75,7 +77,7 @@ def make_preview(src: Path, dst: Path, start_sec: float,
                 "-movflags", "+faststart", str(tmp),
             ]
             p = subprocess.run(reenc_cmd, capture_output=True, timeout=300,
-                               text=True, errors="replace")
+                               text=True, errors="replace", **no_window_kwargs())
     except subprocess.TimeoutExpired as e:
         tmp.unlink(missing_ok=True)
         raise RuntimeError("ffmpeg 预览转码超时") from e
@@ -111,7 +113,7 @@ def cut_clip(src: Path, dst: Path, start_sec: float,
     ]
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=180,
-                           text=True, errors="replace")
+                           text=True, errors="replace", **no_window_kwargs())
     except subprocess.TimeoutExpired as e:
         raise RuntimeError("ffmpeg 执行超时（180s）") from e
     if p.returncode != 0:
@@ -237,7 +239,7 @@ def probe_dims(ffmpeg: dict, path: Path) -> tuple[int, int] | None:
         p = subprocess.run(
             [ffmpeg["path"], "-hide_banner", "-i", str(path)],
             capture_output=True, timeout=30, text=True,
-            encoding="utf-8", errors="replace")
+            encoding="utf-8", errors="replace", **no_window_kwargs())
     except (OSError, subprocess.SubprocessError):
         return None
     m = _DIMS_RE.search(p.stderr or "")
@@ -262,7 +264,7 @@ def probe_duration(ffmpeg: dict, path: Path) -> float | None:
         p = subprocess.run(
             [ffmpeg["path"], "-hide_banner", "-i", str(path)],
             capture_output=True, timeout=30, text=True,
-            encoding="utf-8", errors="replace")
+            encoding="utf-8", errors="replace", **no_window_kwargs())
     except (OSError, subprocess.SubprocessError):
         return None
     m = _DUR_RE.search(p.stderr or "")
@@ -303,7 +305,8 @@ def burn_subtitle(ffmpeg: dict, src: Path, ass_path: Path, dst: Path,
     ]
     try:
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True, encoding="utf-8", errors="replace")
+                             text=True, encoding="utf-8", errors="replace",
+                             **no_window_kwargs())
     except OSError as e:
         raise RuntimeError(f"ffmpeg 启动失败：{e}") from e
     assert p.stdout is not None

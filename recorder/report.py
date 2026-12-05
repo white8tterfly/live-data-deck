@@ -21,6 +21,7 @@ from pathlib import Path
 
 from .analysis import MEDAL_LEVEL_LABELS, medal_level_label
 from .filters import record_user_key
+from .startup import no_window_kwargs
 from .theme import COLOR_KEYS, ReportTheme
 
 MARGIN = 36
@@ -82,7 +83,8 @@ def _fontconfig_cjk_files() -> tuple[str, ...]:
     try:
         p = subprocess.run([exe, "-f", "%{file}\n", ":lang=zh-cn"],
                            capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=5)
+                           encoding="utf-8", errors="replace", timeout=5,
+                           **no_window_kwargs())
     except (OSError, subprocess.SubprocessError):
         return ()
     if p.returncode != 0:

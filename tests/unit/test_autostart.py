@@ -24,7 +24,8 @@ def test_startup_command_frozen(monkeypatch, tmp_path):
     monkeypatch.setattr(autostart.sys, "frozen", True, raising=False)
     monkeypatch.setattr(autostart.sys, "executable", str(exe))
     cmd = autostart.startup_command()
-    assert cmd == f'"{exe.resolve()}" --no-browser'
+    assert cmd == (f'"{exe.resolve()}" --no-browser '
+                   "--no-startup-window")
 
 
 def test_startup_command_source_prefers_pythonw(monkeypatch, tmp_path):
@@ -37,7 +38,7 @@ def test_startup_command_source_prefers_pythonw(monkeypatch, tmp_path):
     monkeypatch.setattr(autostart.sys, "executable", str(interp))
     cmd = autostart.startup_command()
     assert cmd.startswith(f'"{pythonw.resolve()}" ')
-    assert cmd.endswith('run.py" --no-browser')
+    assert cmd.endswith('run.py" --no-browser --no-startup-window')
 
 
 def test_startup_command_source_falls_back(monkeypatch, tmp_path):

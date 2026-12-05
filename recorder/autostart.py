@@ -1,7 +1,8 @@
 """开机自启动：在当前用户 Run 键登记启动命令。
 
-绿色版登记 exe 自身，源码运行登记 pythonw/python + run.py；命令统一带 --no-browser，
-登录后只起服务、不弹浏览器。仅在 Windows 生效，其它平台所有函数安全空转。
+绿色版登记 exe 自身，源码运行登记 pythonw/python + run.py；命令统一带 --no-browser
+和 --no-startup-window，登录后只起服务、不弹浏览器或加载窗。仅在 Windows 生效，
+其它平台所有函数安全空转。
 """
 from __future__ import annotations
 
@@ -30,13 +31,15 @@ def startup_command() -> str:
     路径一律加引号，兼容空格与中文目录。
     """
     if getattr(sys, "frozen", False):
-        return f'"{Path(sys.executable).resolve()}" --no-browser'
+        return (f'"{Path(sys.executable).resolve()}" --no-browser '
+                "--no-startup-window")
     script = Path(__file__).resolve().parent.parent / "run.py"
     interp = Path(sys.executable).resolve()
     pythonw = interp.with_name("pythonw.exe")
     if pythonw.exists():
         interp = pythonw
-    return f'"{interp}" "{script}" --no-browser'
+    return (f'"{interp}" "{script}" --no-browser '
+            "--no-startup-window")
 
 
 def read_command() -> str | None:

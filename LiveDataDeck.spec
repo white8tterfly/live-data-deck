@@ -47,7 +47,7 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=True,
+    console=False,
     disable_windowed_traceback=False,
     # 任务栏 / 通知区域 / 资源管理器共用这一份品牌图标，托盘按资源 ID 1 取用小尺寸
     icon="packaging/icon.ico",

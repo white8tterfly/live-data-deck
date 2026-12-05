@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""启动入口：python run.py 起本地 Web 服务，稍后自动打开浏览器。
+"""启动入口：起本地 Web 服务，就绪后自动打开浏览器。
 
 --host 监听地址（默认 127.0.0.1，仅本机可达）、--port 端口（默认 8787）、
---no-browser 不自动开浏览器。应用实例来自 server.app.create_app。
-绿色版（PyInstaller 冻结运行）在服务起来之后会把控制台窗口藏起来，并在通知区域挂一个图标：
-窗口没了，Ctrl+C 与「关掉黑窗口」都不成立，用户得靠网页侧栏的「退出服务」或托盘的「退出」停机。
-停机一律走 uvicorn 的 should_exit，不做硬杀。
+--no-browser 不自动开浏览器。绿色版无控制台打包，双击时显示原生启动窗；
+网页重启、升级和开机自启传 --no-startup-window，避免重复弹窗。
+窗口关闭、网页退出和托盘退出都走 uvicorn 的 should_exit，不做硬杀。
 """
 from __future__ import annotations
 
 import argparse
+import atexit
 import ctypes
 import os
 import subprocess
 import sys
 import threading
 import time
+import traceback
 import webbrowser
 from pathlib import Path
 
@@ -24,6 +25,11 @@ import uvicorn
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
+from recorder import __version__ as app_version
+from recorder.startup import (StartupLog, StartupWindow,
+                              apply_console_brand_icon,
+                              configure_taskbar_identity,
+                              format_startup_failure)
 from server.app import create_app
 
 
@@ -31,6 +37,7 @@ def _process_image_path(pid: int) -> str:
     """取某个进程的可执行文件完整路径；拿不到（权限不足等）返回空串。"""
     k32 = ctypes.windll.kernel32
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    k32.OpenProcess.restype = ctypes.c_void_p
     handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not handle:
         return ""
@@ -44,30 +51,92 @@ def _process_image_path(pid: int) -> str:
         k32.CloseHandle(handle)
 
 
-def _console_is_ours() -> bool:
-    """判断当前控制台是不是为本 exe 单独开的（双击启动的场景）。
+def _parent_process_id(pid: int) -> int:
+    """用 NtQueryInformationProcess 取父 PID；取不到返回 0。"""
+    if os.name != "nt":
+        return 0
 
-    GetConsoleProcessList 列出挂在同一个控制台上的进程，逐个比可执行文件路径：
-    全部都是本 exe 自己（PyInstaller 的引导进程与应用进程）才算「我们的窗口」；
-    只要夹着别的镜像——从 cmd / PowerShell 启动时的父 shell——就不能动，
-    否则会把用户自己的终端窗口一并藏掉。拿不到路径时按「不是我们的」处理。
-    """
+    class _PROCESS_BASIC_INFORMATION(ctypes.Structure):
+        _fields_ = [("reserved1", ctypes.c_void_p),
+                    ("peb_base", ctypes.c_void_p),
+                    ("reserved2", ctypes.c_void_p * 2),
+                    ("unique_process", ctypes.c_void_p),
+                    ("parent_process", ctypes.c_void_p)]
+
+    ntdll = ctypes.windll.ntdll
     k32 = ctypes.windll.kernel32
-    arr = (ctypes.c_uint32 * 16)()
-    count = k32.GetConsoleProcessList(arr, 16)
-    if count <= 0:
-        return False
-    mine = k32.GetCurrentProcessId()
-    if count == 1:
-        return arr[0] == mine
-    exe = os.path.normcase(os.path.abspath(sys.executable))
-    for i in range(min(count, 16)):
-        if arr[i] == mine:
+    handle = _process_handle(pid)
+    if not handle:
+        return 0
+    try:
+        ntdll.NtQueryInformationProcess.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p,
+            ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong)]
+        ntdll.NtQueryInformationProcess.restype = ctypes.c_long
+        info = _PROCESS_BASIC_INFORMATION()
+        length = ctypes.c_ulong()
+        status = ntdll.NtQueryInformationProcess(
+            handle, 0, ctypes.byref(info), ctypes.sizeof(info),
+            ctypes.byref(length))
+        if status != 0:
+            return 0
+        return int(info.parent_process or 0)
+    finally:
+        k32.CloseHandle(handle)
+
+
+def _process_handle(pid: int):
+    k32 = ctypes.windll.kernel32
+    k32.OpenProcess.restype = ctypes.c_void_p
+    return k32.OpenProcess(0x1000, False, pid)
+
+
+def _launch_context() -> str:
+    """区分资源管理器双击、终端启动和其它自动拉起方式。
+
+    onedir 引导进程可能再套一层同名 exe，所以最多向上找四层；只有最近的
+    外部父进程是 explorer 才视为双击，无法确认时按自动启动处理，避免弹窗。
+    """
+    if os.name != "nt" or not getattr(sys, "frozen", False):
+        return "other"
+    terminal_names = {
+        "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe",
+        "conhost.exe", "code.exe", "trae.exe", "trae cn.exe",
+        "devenv.exe", "idea64.exe", "python.exe", "pythonw.exe",
+    }
+    own_name = Path(sys.executable).name.lower()
+    pid = os.getpid()
+    seen = set()
+    for _ in range(4):
+        ppid = _parent_process_id(pid)
+        if not ppid or ppid in seen:
+            return "other"
+        seen.add(ppid)
+        path = _process_image_path(ppid)
+        if not path:
+            return "other"
+        name = Path(path).name.lower()
+        if name == own_name or name == "python.exe":
+            pid = ppid
             continue
-        path = _process_image_path(arr[i])
-        if not path or os.path.normcase(os.path.abspath(path)) != exe:
-            return False
-    return True
+        if name == "explorer.exe":
+            return "explorer"
+        if name in terminal_names:
+            return "terminal"
+        return "other"
+    return "other"
+
+
+def _attach_parent_console() -> bool:
+    """GUI 子系统 exe 从终端启动时挂回父控制台，让日志仍有地方显示。"""
+    if os.name != "nt":
+        return False
+    if ctypes.windll.kernel32.GetConsoleWindow():
+        return True
+    try:
+        return bool(ctypes.windll.kernel32.AttachConsole(0xFFFFFFFF))
+    except Exception:
+        return False
 
 
 def _enable_dpi_awareness() -> None:
@@ -97,38 +166,6 @@ def _enable_dpi_awareness() -> None:
         ctypes.windll.user32.SetProcessDPIAware()
     except Exception:
         pass
-
-
-def _hide_console_window() -> None:
-    """藏掉绿色版双击启动时那个黑色控制台窗口。
-
-    只在 Windows + 冻结运行 + 控制台专属本 exe 时才动手；隐藏失败（无控制台、
-    非 Windows、权限不足）静默跳过，不能因此影响服务启动。
-    """
-    if os.name != "nt" or not getattr(sys, "frozen", False):
-        return
-    try:
-        hwnd = ctypes.windll.kernel32.GetConsoleWindow()
-        if hwnd and _console_is_ours():
-            ctypes.windll.user32.ShowWindow(hwnd, 0)   # 0 = SW_HIDE
-    except Exception:
-        pass
-
-
-def _hide_console_when_started(server: uvicorn.Server) -> None:
-    """等 uvicorn 真正开始服务之后再隐藏控制台。
-
-    启动阶段先不藏：端口被占用之类的失败信息要留在窗口里给用户看到，
-    所以先等 started 标志，一直没起来（超时）就什么都不做。
-    """
-    for _ in range(200):                                # 最多等 20 秒
-        if server.started:
-            break
-        time.sleep(0.1)
-    else:
-        return
-    time.sleep(1.0)                                     # 先让启动提示与浏览器打开走完
-    _hide_console_window()
 
 
 # 通知区域图标（仅绿色版）
@@ -316,10 +353,7 @@ def _tray_loop(open_url: str, on_quit) -> None:
 
 
 def _start_tray(open_url: str, on_quit) -> None:
-    """按需拉起托盘线程：只认 Windows + 冻结运行，与「控制台自动隐藏」同一判据。
-
-    源码运行控制台本来就在，Ctrl+C 足够，没必要再占一个通知区域的位置。
-    """
+    """冻结运行时挂托盘；源码运行保留终端，不必重复占用通知区域。"""
     if os.name != "nt" or not getattr(sys, "frozen", False):
         return
     threading.Thread(target=_tray_loop, args=(open_url, on_quit),
@@ -351,7 +385,8 @@ def _program_prefix() -> list[str]:
 def _restart_command(pid: int, host: str, port: int) -> list[str]:
     args = _program_prefix()
     args.extend(["--restart-helper", str(pid),
-                 "--host", host, "--port", str(port)])
+                 "--host", host, "--port", str(port),
+                 "--no-startup-window"])
     return args
 
 
@@ -410,7 +445,8 @@ def _run_restart_helper(pid: int, host: str, port: int) -> int:
         print(f"重启取消：等待进程 {pid} 退出超时或无权访问", file=sys.stderr)
         return 1
     command = _program_prefix()
-    command.extend(["--host", host, "--port", str(port), "--no-browser"])
+    command.extend(["--host", host, "--port", str(port), "--no-browser",
+                    "--no-startup-window"])
     try:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         subprocess.Popen(command, cwd=os.getcwd(), close_fds=True,
@@ -421,14 +457,161 @@ def _run_restart_helper(pid: int, host: str, port: int) -> int:
         return 1
 
 
+def _start_browser_when_ready(server: uvicorn.Server, url: str,
+                              startup: StartupWindow,
+                              should_open: bool) -> None:
+    """等 uvicorn 完成端口绑定与 lifespan 后再开浏览器。
+
+    轮询期间同时观察启动窗取消与进程退出；端口占用会让 uvicorn 直接 SystemExit，
+    这里不能把它误判为成功。
+    """
+    wait_started = time.monotonic()
+    warned_slow = False
+    while True:
+        if server.should_exit or startup.cancelled.is_set():
+            return
+        if server.started:
+            startup.set_stage("服务已就绪", "正在打开直播数据舱")
+            if should_open:
+                try:
+                    webbrowser.open(url)
+                except Exception as exc:
+                    print(f"打开浏览器失败：{exc}", flush=True)
+            startup.ready()
+            return
+        if not warned_slow and time.monotonic() - wait_started > 30:
+            startup.set_stage("仍在等待服务就绪",
+                              "正在完成录制管理器初始化，请稍候")
+            warned_slow = True
+        time.sleep(0.1)
+
+
+def _run_server(args, log: StartupLog, startup: StartupWindow) -> int:
+    """组装并运行服务；启动异常统一转成可读错误窗与完整日志。"""
+    server: uvicorn.Server | None = None
+    tray_started = False
+    shutdown_requested = False
+
+    def request_shutdown() -> None:
+        nonlocal shutdown_requested
+        shutdown_requested = True
+        _remove_tray_icon()
+        if server is not None:
+            threading.Timer(
+                0.4, lambda: setattr(server, "should_exit", True)).start()
+
+    startup.on_cancel = request_shutdown
+    try:
+        startup.set_stage("正在加载配置与录制任务", "读取设置、房间列表和静态资源")
+        app = create_app(access_host=args.host)
+        if startup.cancelled.is_set():
+            return 0
+        startup.set_stage("正在启动本地服务", f"监听 {args.host}:{args.port}")
+        server = uvicorn.Server(uvicorn.Config(
+            app, host=args.host, port=args.port, log_level="warning"))
+        if startup.cancelled.is_set():
+            return 0
+
+        async def shutdown_endpoint(_request):
+            """网页侧栏「退出服务」按钮打过来的停机请求。"""
+            request_shutdown()
+            return JSONResponse({"ok": True})
+
+        def request_restart() -> None:
+            """守护进程创建成功后，走与退出相同的优雅停机。"""
+            _spawn_restart_helper(os.getpid(), args.host, args.port)
+            request_shutdown()
+
+        _register_shutdown_route(app, shutdown_endpoint)
+        app.state.request_shutdown = request_shutdown
+        app.state.request_restart = request_restart
+
+        _start_tray(args.url, request_shutdown)
+        tray_started = True
+        threading.Thread(
+            target=_start_browser_when_ready,
+            args=(server, args.url, startup, not args.no_browser),
+            daemon=True).start()
+        print(f"录制器启动：{args.url}", flush=True)
+        server.run()
+        if startup.cancelled.is_set() or shutdown_requested:
+            return 0
+        if not server.started:
+            raise RuntimeError("服务在就绪前停止，完整原因见启动日志")
+        return 0
+    except SystemExit as exc:
+        if startup.cancelled.is_set():
+            return 0
+        return _show_startup_error(exc, args.url, log, startup)
+    except BaseException as exc:
+        if isinstance(exc, KeyboardInterrupt):
+            return 0
+        if startup.cancelled.is_set():
+            return 0
+        return _show_startup_error(exc, args.url, log, startup)
+    finally:
+        if tray_started:
+            _remove_tray_icon()
+        startup.close()
+
+
+def _show_startup_error(exc: BaseException, url: str, log: StartupLog,
+                        startup: StartupWindow) -> int:
+    detail = "".join(traceback.format_exception(
+        type(exc), exc, exc.__traceback__))
+    recent = log.recent()
+    if recent:
+        detail += "\n--- 最近启动日志 ---\n" + recent
+    log.write_failure(detail)
+    summary = format_startup_failure(exc, url, log.recent())
+    print(detail, file=sys.stderr, flush=True)
+    if startup.available:
+        startup.show_error(summary, log.dir)
+        startup.wait_closed()
+    else:
+        print("\n" + summary, file=sys.stderr, flush=True)
+        # 显式静默的重启 / 自启不弹框；无法识别来源的冻结实例失败时仍给出提示。
+        frozen = bool(getattr(sys, "frozen", False))
+        unexpected_auto = (frozen
+                           and not getattr(startup, "explicit_silent", False)
+                           and not getattr(startup, "terminal_context", False))
+        if getattr(startup, "enabled", False) or unexpected_auto:
+            _show_native_startup_error(summary, log.dir)
+    return 1
+
+
+def _show_native_startup_error(summary: str, log_dir: Path) -> None:
+    """自绘窗口创建失败时的最后兜底；源码终端启动不会走到这里。"""
+    try:
+        ctypes.windll.user32.MessageBoxW(
+            None, summary + f"\n\n日志目录：{log_dir}",
+            "直播数据舱启动失败", 0x10 | 0x1000)
+    except Exception:
+        pass
+
+
 def main() -> None:
-    # 必须在任何窗口创建之前设置，托盘菜单才会按原生分辨率绘制
+    # 必须在任何窗口创建之前设置，托盘和加载窗才会按原生分辨率绘制
     _enable_dpi_awareness()
+    configure_taskbar_identity()
+    apply_console_brand_icon()
+
+    context = _launch_context()
+    console_attached = context == "terminal" and _attach_parent_console()
+
+    log = StartupLog()
+    log.install_standard_streams(console_attached=console_attached)
+    atexit.register(log.close)
 
     parser = argparse.ArgumentParser(description="B站直播弹幕录制器")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--no-browser", action="store_true", dest="no_browser")
+    parser.add_argument("--startup-window", dest="startup_window",
+                        action="store_true", default=None,
+                        help=argparse.SUPPRESS)
+    parser.add_argument("--no-startup-window", dest="startup_window",
+                        action="store_false", help=argparse.SUPPRESS)
     parser.add_argument("--restart-helper", type=int, default=0,
                         help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -437,41 +620,20 @@ def main() -> None:
         raise SystemExit(_run_restart_helper(
             args.restart_helper, args.host, args.port))
 
-    url = f"http://{args.host}:{args.port}/"
-    if not args.no_browser:
-        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
-        print(f"录制器启动中，浏览器将自动打开：{url}")
-    else:
-        print(f"录制器启动：{url}")
-
-    app = create_app()
-    server = uvicorn.Server(uvicorn.Config(
-        app, host=args.host, port=args.port, log_level="warning"))
-
-    def request_shutdown() -> None:
-        """延迟置停止标志，让当前 HTTP 响应先发回浏览器。"""
-        _remove_tray_icon()
-        threading.Timer(0.4, lambda: setattr(server, "should_exit", True)).start()
-
-    async def shutdown_endpoint(_request):
-        """网页侧栏「退出服务」按钮打过来的停机请求。"""
-        request_shutdown()
-        return JSONResponse({"ok": True})
-
-    def request_restart() -> None:
-        """守护进程创建成功后，走与退出相同的优雅停机。"""
-        _spawn_restart_helper(os.getpid(), args.host, args.port)
-        request_shutdown()
-
-    _register_shutdown_route(app, shutdown_endpoint)
-    app.state.request_shutdown = request_shutdown
-    app.state.request_restart = request_restart
-
-    if getattr(sys, "frozen", False):
-        threading.Thread(target=_hide_console_when_started,
-                         args=(server,), daemon=True).start()
-    _start_tray(url, request_shutdown)
-    server.run()
+    args.url = f"http://{args.host}:{args.port}/"
+    explicit_silent = args.startup_window is False
+    if args.startup_window is None:
+        args.startup_window = context == "explorer"
+    startup = StartupWindow(app_version, args.url, log.dir,
+                            enabled=args.startup_window)
+    startup.explicit_silent = explicit_silent
+    startup.terminal_context = context == "terminal"
+    if args.startup_window and not startup.available:
+        print("启动窗创建失败，继续在后台启动服务；错误可查看启动日志。",
+              flush=True)
+        if startup.error:
+            log.write_failure("启动窗创建失败：\n" + startup.error)
+    raise SystemExit(_run_server(args, log, startup))
 
 
 if __name__ == "__main__":

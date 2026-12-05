@@ -22,6 +22,7 @@ from .config import Settings, SettingsStore, Target, TargetStore
 from .events import EventBus
 from .models import RoomRuntime
 from .room_task import record_room
+from .startup import no_window_kwargs
 from .theme import ThemeStore
 
 SNAPSHOT_INTERVAL = 5
@@ -348,7 +349,7 @@ class RecorderManager:
         try:
             proc = await asyncio.to_thread(
                 subprocess.run, cmd, shell=True, capture_output=True,
-                timeout=REPORT_HOOK_TIMEOUT_SEC)
+                timeout=REPORT_HOOK_TIMEOUT_SEC, **no_window_kwargs())
         except subprocess.TimeoutExpired:
             self.bus.log("warning",
                          f"[{rt.vup}] 战报脚本超时"
