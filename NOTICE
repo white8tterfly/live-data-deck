@@ -45,13 +45,13 @@ property of their respective owners and are used for referential purposes only.
   watchfiles            MIT
   Pillow                MIT-CMU (HPND)
   qrcode                BSD-3-Clause
+  pypinyin              MIT
   pydantic              MIT
   pydantic_core         MIT
   annotated-types       MIT
 
   二、随包分发的其他运行时组件（非项目直接依赖，由打包器按依赖链收集）
   attrs                 MIT
-  setuptools            MIT
   zstandard             BSD-3-Clause
   brotli                MIT
   cffi                  MIT

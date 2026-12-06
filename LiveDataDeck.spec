@@ -19,8 +19,20 @@ hidden = [
     "anyio._backends._asyncio",
 ]
 hidden += collect_submodules("uvicorn.lifespan")
-# pypinyin 的拼音表与短语词典是独立子模块，按需导入，需显式收集
-hidden += collect_submodules("pypinyin")
+# pypinyin 的拼音表与短语词典是独立子模块，按需导入，需显式收集；
+# __pyinstaller 是构建期钩子，收进运行包会连带引入 PyInstaller、setuptools 和 pywin32
+hidden += [
+    name for name in collect_submodules("pypinyin")
+    if not name.startswith("pypinyin.__pyinstaller")
+]
+
+# 用不到的绘图/科学计算等大包直接排除，缩体积。
+# setuptools/pkg_resources 只服务于打包期与旧式插件发现，应用运行路径不使用；
+# 排除后也会断开 pkg_resources._vendor.appdirs 引入的 pywin32/MFC 链。
+excludes = [
+    "tkinter", "matplotlib", "numpy", "pandas", "pytest",
+    "setuptools", "pkg_resources", "distutils",
+]
 
 a = Analysis(
     ["run.py"],
@@ -31,8 +43,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    # 用不到的绘图/科学计算等大包直接排除，缩体积
-    excludes=["tkinter", "matplotlib", "numpy", "pandas", "pytest"],
+    excludes=excludes,
     noarchive=False,
 )
 pyz = PYZ(a.pure)
