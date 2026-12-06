@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>直播数据舱 · B站直播全数据录制与分析</title>
 <!-- 静态资源带 ?v=N 防缓存版本号：改动对应文件后把 N 加一，浏览器才会加载新版本 -->
-<link rel="stylesheet" href="/styles.css?v=82">
+<link rel="stylesheet" href="/styles.css?v=93">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23fb7299'/%3E%3Cstop offset='1' stop-color='%236fa8c4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='48' height='48' rx='12' fill='url(%23g)'/%3E%3Cg fill='%23fff'%3E%3Ccircle cx='14.1' cy='24' r='3.7'/%3E%3Crect x='21.1' y='17.9' width='4' height='12.2' rx='2' fill-opacity='.9'/%3E%3Crect x='27.5' y='12.8' width='4' height='22.4' rx='2'/%3E%3Crect x='33.9' y='20.5' width='4' height='7' rx='2' fill-opacity='.72'/%3E%3C/g%3E%3C/svg%3E">
 <script>
 /* 主题尽早生效，避免日间模式下先闪一屏深色 */
@@ -335,7 +335,12 @@
           <div class="analysis-bottom">
             <button class="btn btn-primary" id="btnAnalyze" type="button">开始分析</button>
             <div class="dedup-box">
-              <label>后处理去重（对选中文件）</label>
+              <div class="dedup-head">
+                <label for="anaDedupWindow">后处理去重（对选中文件）</label>
+                <button class="link-btn" id="btnManageCared" type="button"
+                        aria-haspopup="dialog" aria-expanded="false"
+                        title="管理去重时完整保留弹幕的用户名单">关心名单 <span id="caredCount">0</span> 人</button>
+              </div>
               <div class="add-row tight">
                 <input class="input" id="anaDedupWindow" type="number" value="300" min="0" max="86400" title="同用户同文案的重复判定窗口（秒）；0=整个文件只留一条">
                 <button class="btn" id="btnBatchDedup" type="button">批量去重</button>
@@ -369,17 +374,18 @@
     <!-- 设置 -->
     <section class="view" id="view-settings">
       <div class="settings-tabs" id="settingsTabs">
-        <button type="button" class="st-tab active" data-tab="base">基础与策略</button>
-        <button type="button" class="st-tab" data-tab="video">视频直录</button>
-        <button type="button" class="st-tab" data-tab="ds">弹幕样式</button>
+        <button type="button" class="st-tab active" data-tab="base">基本设置</button>
+        <button type="button" class="st-tab" data-tab="record">录制设置</button>
+        <button type="button" class="st-tab" data-tab="video">视频与切片</button>
+        <button type="button" class="st-tab" data-tab="ds">弹幕与字幕</button>
         <button type="button" class="st-tab" data-tab="ai">AI 解读</button>
-        <button type="button" class="st-tab" data-tab="cared">关心名单</button>
-        <button type="button" class="st-tab" data-tab="theme">战报样式</button>
+        <button type="button" class="st-tab" data-tab="theme">静态战报</button>
+        <button type="button" class="st-tab" data-tab="animated">动态战报</button>
         <button type="button" class="st-tab" data-tab="about">关于与更新</button>
         <span class="st-hint" id="settingsTopHint"></span>
       </div>
 
-      <!-- 设置面板：基础与策略 -->
+      <!-- 设置面板：基本设置 -->
       <div class="settings-tabpanel active" data-panel="base">
       <button class="follow-entry tour-entry" id="btnShowOnboarding" type="button"
               title="清除引导记忆，重新从第一步播放新手分步教程">
@@ -402,7 +408,7 @@
       </button>
       <div class="settings-grid">
         <div class="panel">
-          <div class="panel-title">凭证与数据目录</div>
+          <div class="panel-title">B 站账号凭证</div>
           <div class="form-row">
             <label>SESSDATA Cookie <span class="tag" id="sessTag">未配置</span></label>
             <div class="input-with-action">
@@ -439,16 +445,10 @@
             <button class="btn" id="btnTestCookie">检测登录状态</button>
             <span class="hint inline" id="cookieResult"></span>
           </div>
-          <div class="form-row">
-            <label>匿名编号密钥（高级，无特殊需求不用改）</label>
-            <input class="input" id="setSalt" type="text" placeholder="各场次保持一致即可">
-            <div class="hint">
-              录制时程序用它给每位观众生成一个 16 位匿名编号，文件里不保存真实 UID，用于保护隐私。
-              密钥相同时，同一位观众在各场次的匿名编号才一致，跨场次去重和按用户统计才能对上；
-              <b>一旦更换密钥，历史文件里的旧编号与新数据将无法关联</b>（跨场去重、按匿名编号添加的关心名单会失效，真实 UID 不受影响）。
-              无特殊需求保持默认即可；高级用户也可用环境变量 <code>DANMAKU_ANON_SALT</code> 覆盖。
-            </div>
-          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">数据与启动</div>
           <div class="form-row">
             <label>数据保存目录</label>
             <input class="input" id="setDataDir" type="text" placeholder="留空 = 程序目录下 data/">
@@ -459,64 +459,83 @@
             <input class="input" id="setLogDir" type="text" placeholder="留空 = 数据目录下 logs/">
             <div class="hint">运行日志按天滚动保存为 <code>app.log</code>，自动保留最近 14 天；生效路径：<code class="eff-path" id="logDirEff" data-open="logs" title="点击在文件管理器中打开当前已生效的日志目录">—</code></div>
           </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-title">录制策略</div>
-          <div class="hint" style="margin:0 0 10px">
-            以下开关既是全局录制行为，也是<b>新房间的默认值</b>；需要让某个房间不同时，
-            可在「房间管理 → ⚙ 设置」里逐间覆盖（显示为「跟随全局 / 开 / 关」三态），不会出现两处互相冲突的配置。
-          </div>
-          <div class="switch-row"><div><div class="sw-title">录制 SC（醒目留言）</div>
-            <div class="hint">付费醒目留言默认录制；关闭后所有「跟随全局」的房间不再记录 SC（高能 SC 统计也会缺数据）</div></div>
-            <input type="checkbox" id="swSc" checked></div>
-          <div class="switch-row"><div><div class="sw-title">录制礼物事件</div>
-            <div class="hint">关闭则战报无礼物营收；开启后记录礼物名/数量与金瓜子价值</div></div>
-            <input type="checkbox" id="swGifts"></div>
-          <div class="switch-row"><div><div class="sw-title">过滤纯表情弹幕</div>
-            <div class="hint">剥除 [表情] 后没有文字的弹幕不保存，文字+表情保留</div></div>
-            <input type="checkbox" id="swEmoticon" checked></div>
-          <div class="form-row">
-            <label>按直播标题过滤场次（留空 = 不过滤）</label>
-            <textarea class="input" id="setTitleKeywords" rows="2"
-              placeholder="多个关键词用逗号、顿号或换行分隔，标题包含任意一个即录制"></textarea>
-            <div class="hint">
-              仅在场次开始时判断：标题包含任一关键词才录弹幕与视频，不区分大小写；
-              已开始的场次中途改标题不受影响。留空则所有场次照常录制。
-            </div>
-          </div>
-          <div class="switch-row"><div><div class="sw-title">房管处置存档</div>
-            <div class="hint">房管把某人拉黑或禁言时，自动把这个人近 30 分钟发过的弹幕存成文件，方便事后回看他说了什么</div></div>
-            <input type="checkbox" id="swModeration" checked></div>
-          <div class="switch-row"><div><div class="sw-title">UID / 用户名匿名</div>
-            <div class="hint">文件里不保存真实 UID，用户名只保留姓（如 张***）</div></div>
-            <input type="checkbox" id="swAnon" checked></div>
-          <div class="switch-row"><div><div class="sw-title">隐私内容自动打码</div>
-            <div class="hint">自动替换弹幕里的链接 / @用户 / QQ / UID / 手机号</div></div>
-            <input type="checkbox" id="swSanitize" checked></div>
-          <div class="switch-row"><div><div class="sw-title">启动服务即自动录制弹幕</div>
-            <div class="hint">启动后自动连接所有「弹幕启用」的房间（视频直录按房间独立开关联动）</div></div>
-            <input type="checkbox" id="swAutoStart" checked></div>
           <div class="switch-row"><div><div class="sw-title">开机自启动</div>
             <div class="hint" id="autostartHint">登录 Windows 后自动在后台启动服务（不自动打开浏览器），仅当前用户生效</div></div>
             <input type="checkbox" id="swAutostart"></div>
-          <div class="sub-divider">调度参数</div>
-          <div class="form-row">
-            <label>未开播轮询间隔（秒，最小 10）</label>
-            <input class="input" id="setPoll" type="number" min="10" value="45" style="max-width:160px">
-          </div>
-          <div class="form-row">
-            <label>全部关播后自动停止（分钟，0 = 不自动停止）</label>
-            <input class="input" id="setIdle" type="number" min="0" value="0" style="max-width:160px">
-          </div>
         </div>
-      </div><!-- /settings-grid：基础与策略 -->
+      </div><!-- /settings-grid：基本设置 -->
       </div><!-- /settings-tabpanel：base -->
 
-      <!-- 设置面板：视频直录 -->
+      <!-- 设置面板：录制设置 -->
+      <div class="settings-tabpanel" data-panel="record">
+        <div class="hint" style="margin:0 0 14px">
+          以下开关既是全局录制行为，也是<b>新房间的默认值</b>；需要让某个房间不同时，
+          可在「房间管理 → ⚙ 设置」里逐间覆盖（显示为「跟随全局 / 开 / 关」三态），不会出现两处互相冲突的配置。
+        </div>
+        <div class="settings-grid">
+          <div class="panel">
+            <div class="panel-title">录制内容与过滤</div>
+            <div class="switch-row"><div><div class="sw-title">录制 SC（醒目留言）</div>
+              <div class="hint">付费醒目留言默认录制；关闭后所有「跟随全局」的房间不再记录 SC（高能 SC 统计也会缺数据）</div></div>
+              <input type="checkbox" id="swSc" checked></div>
+            <div class="switch-row"><div><div class="sw-title">录制礼物事件</div>
+              <div class="hint">关闭则战报无礼物营收；开启后记录礼物名/数量与金瓜子价值</div></div>
+              <input type="checkbox" id="swGifts"></div>
+            <div class="switch-row"><div><div class="sw-title">过滤纯表情弹幕</div>
+              <div class="hint">剥除 [表情] 后没有文字的弹幕不保存，文字+表情保留</div></div>
+              <input type="checkbox" id="swEmoticon" checked></div>
+            <div class="form-row">
+              <label>按直播标题过滤场次（留空 = 不过滤）</label>
+              <textarea class="input" id="setTitleKeywords" rows="2"
+                placeholder="多个关键词用逗号、顿号或换行分隔，标题包含任意一个即录制"></textarea>
+              <div class="hint">
+                仅在场次开始时判断：标题包含任一关键词才录弹幕与视频，不区分大小写；
+                已开始的场次中途改标题不受影响。留空则所有场次照常录制。
+              </div>
+            </div>
+            <div class="switch-row"><div><div class="sw-title">房管处置存档</div>
+              <div class="hint">房管把某人拉黑或禁言时，自动把这个人近 30 分钟发过的弹幕存成文件，方便事后回看他说了什么</div></div>
+              <input type="checkbox" id="swModeration" checked></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-title">隐私、启动与调度</div>
+            <div class="switch-row"><div><div class="sw-title">UID / 用户名匿名</div>
+              <div class="hint">文件里不保存真实 UID，用户名只保留姓（如 张***）</div></div>
+              <input type="checkbox" id="swAnon" checked></div>
+            <div class="switch-row"><div><div class="sw-title">隐私内容自动打码</div>
+              <div class="hint">自动替换弹幕里的链接 / @用户 / QQ / UID / 手机号</div></div>
+              <input type="checkbox" id="swSanitize" checked></div>
+            <div class="form-row">
+              <label>匿名编号密钥（高级，无特殊需求不用改）</label>
+              <input class="input" id="setSalt" type="text" placeholder="各场次保持一致即可">
+              <div class="hint">
+                录制时程序用它给每位观众生成一个 16 位匿名编号，文件里不保存真实 UID，用于保护隐私。
+                密钥相同时，同一位观众在各场次的匿名编号才一致，跨场次去重和按用户统计才能对上；
+                <b>一旦更换密钥，历史文件里的旧编号与新数据将无法关联</b>（跨场去重、按匿名编号添加的关心名单会失效，真实 UID 不受影响）。
+                无特殊需求保持默认即可；高级用户也可用环境变量 <code>DANMAKU_ANON_SALT</code> 覆盖。
+              </div>
+            </div>
+            <div class="sub-divider">启动与调度</div>
+            <div class="switch-row"><div><div class="sw-title">启动服务即自动录制弹幕</div>
+              <div class="hint">启动后自动连接所有「弹幕启用」的房间（视频直录按房间独立开关联动）</div></div>
+              <input type="checkbox" id="swAutoStart" checked></div>
+            <div class="form-row">
+              <label>未开播轮询间隔（秒，最小 10）</label>
+              <input class="input" id="setPoll" type="number" min="10" value="45" style="max-width:160px">
+            </div>
+            <div class="form-row">
+              <label>全部关播后自动停止（分钟，0 = 不自动停止）</label>
+              <input class="input" id="setIdle" type="number" min="0" value="0" style="max-width:160px">
+            </div>
+          </div>
+        </div><!-- /settings-grid：录制设置 -->
+      </div><!-- /settings-tabpanel：record -->
+
+      <!-- 设置面板：视频与切片 -->
       <div class="settings-tabpanel" data-panel="video">
         <div class="panel st-narrow">
-          <div class="panel-title">视频直录 <span class="muted">附加功能，默认关闭</span></div>
+          <div class="panel-title">视频直录与自动切片 <span class="muted">附加功能，默认关闭</span></div>
           <div class="switch-row"><div><div class="sw-title">启用视频直录（全局总开关）</div>
             <div class="hint">开启后，已勾选「视频」的房间开播时会额外直录直播流；与弹幕录制互不影响</div></div>
             <input type="checkbox" id="swVideoEnabled"></div>
@@ -591,7 +610,7 @@
       <!-- 设置面板：弹幕样式 -->
       <div class="settings-tabpanel" data-panel="ds">
         <div class="panel">
-          <div class="panel-title">弹幕样式 <span class="muted">控制旁挂 ASS 字幕与「导出弹幕版」的弹幕观感 · 独立即时保存（不进入下方统一保存）· 存于 config/danmaku_style.json，也可直接编辑该文件</span></div>
+          <div class="panel-title">弹幕与字幕样式 <span class="muted">控制旁挂 ASS 字幕与「导出弹幕版」的弹幕观感 · 独立即时保存（不进入下方统一保存）· 存于 config/danmaku_style.json，也可直接编辑该文件</span></div>
 
           <div class="th-toolbar">
             <button class="btn btn-sm btn-primary" type="button" id="btnDsSave">保存弹幕样式</button>
@@ -796,33 +815,10 @@
         </div>
       </div><!-- /settings-tabpanel：ai -->
 
-      <!-- 设置面板：关心名单 -->
-      <div class="settings-tabpanel" data-panel="cared">
-        <div class="panel">
-          <div class="panel-title">关心用户名单 <span class="muted">后处理去重时这些用户的弹幕全部保留 · 独立即时保存</span></div>
-          <div class="add-row">
-            <input class="input" id="caredKey" type="text" style="max-width:300px"
-                   placeholder="真实 UID（纯数字）或录制文件中的 16 位匿名 ID">
-            <input class="input" id="caredNote" type="text" style="max-width:220px" placeholder="备注（可留空）">
-            <button class="btn btn-primary" id="btnAddCared" type="button">添加</button>
-          </div>
-          <div class="hint">匿名 ID 可在「数据分析」页的活跃用户榜一键添加；更换匿名盐后旧匿名 ID 会失效，真实 UID 不受影响。</div>
-          <div class="table-scroll">
-          <table class="table">
-            <thead><tr>
-              <th>标识</th><th style="width:240px">备注</th><th style="width:170px">添加时间</th><th style="width:80px">操作</th>
-            </tr></thead>
-            <tbody id="caredTable"></tbody>
-          </table>
-          </div>
-          <div class="empty soft" id="caredEmpty" hidden><p>名单为空，默认所有用户平等参与去重</p></div>
-        </div>
-      </div><!-- /settings-tabpanel：cared -->
-
       <!-- 设置面板：战报 -->
       <div class="settings-tabpanel" data-panel="theme">
         <div class="panel">
-          <div class="panel-title">战报 <span class="muted">自动生成 / 配色 / 字体 / 排版 / 内容区块 · 自动战报随页面底部统一保存，样式在本页独立保存（存于 config/report_theme.json，也可直接编辑该文件）</span></div>
+          <div class="panel-title">战报与自动报告 <span class="muted">自动生成 / 配色 / 字体 / 排版 / 内容区块 · 自动战报随页面底部统一保存，样式在本页独立保存（存于 config/report_theme.json，也可直接编辑该文件）</span></div>
 
           <div class="th-group-title">自动战报</div>
           <div class="switch-row"><div><div class="sw-title">直播结束后自动生成战报</div>
@@ -927,6 +923,124 @@
           </div>
         </div>
       </div><!-- /settings-tabpanel：theme -->
+
+      <!-- 设置面板：动态战报 -->
+      <div class="settings-tabpanel" data-panel="animated">
+        <div class="panel">
+          <div class="panel-title">动态战报 <span class="muted">真实场次分幕播放 · 独立配色与内容配置（config/animated_report_theme.json）· 本页样式独立保存，不影响静态 PNG</span></div>
+
+          <div class="th-group-title">自动生成</div>
+          <div class="switch-row"><div><div class="sw-title">直播结束后自动生成动态战报 HTML</div>
+            <div class="hint">默认关闭；正常下播后生成可离线打开的单文件网页，含完整数据、主题与播放控制。手动停止与服务退出不触发</div></div>
+            <input type="checkbox" id="swAutoAnimatedReport"></div>
+          <div class="switch-row"><div><div class="sw-title">直播结束后自动生成 MP4</div>
+            <div class="hint">默认关闭；下播后由本机浏览器逐帧渲染并用 ffmpeg 合成 H.264 视频，耗时取决于时长、分辨率和电脑性能。只开此项时临时 HTML 会在出片后清理，不影响 HTML 开关</div>
+            <div class="hint" id="animatedVideoStatus">正在检测 ffmpeg 与浏览器…</div></div>
+            <input type="checkbox" id="swAutoAnimatedMp4"></div>
+          <div class="form-row">
+            <label>动态战报保存目录</label>
+            <input class="input" id="setAnimatedReportDir" type="text" placeholder="留空 = 数据目录下 animated_reports/">
+            <div class="hint">生效路径：<code class="eff-path" id="animatedReportDirEff" data-open="animatedReport" role="button" tabindex="0" title="点击在文件管理器中打开当前已生效的动态战报目录（未保存的修改不会改变打开位置）" aria-label="打开已保存的动态战报目录">—</code>；与静态战报目录分开，修改不迁移旧文件</div>
+          </div>
+          <div class="form-row">
+            <label>HTML 生成后执行脚本</label>
+            <input class="input" id="setAnimatedReportHook" type="text" placeholder="留空 = 不执行；示例：python &quot;D:\pipeline.py&quot; --html &quot;{html}&quot;">
+            <div class="hint"><code>{html}</code> 替换为 HTML 绝对路径；旧模板里的 <code>{png}</code> 也会替换为该 HTML 路径。失败或超时只记日志，不影响录制与静态战报</div>
+          </div>
+          <div class="form-row">
+            <label>MP4 生成后执行脚本</label>
+            <input class="input" id="setAnimatedMp4Hook" type="text" placeholder="留空 = 不执行；示例：python &quot;D:\publish.py&quot; --video &quot;{mp4}&quot;">
+            <div class="hint"><code>{mp4}</code> 替换为 MP4 绝对路径；仅在 MP4 成功后执行，手动在弹窗中生成不会运行该脚本</div>
+          </div>
+
+          <div class="th-group-title" style="margin-top:14px">动态样式</div>
+          <div class="th-toolbar">
+            <button class="btn btn-sm" type="button" data-ath-preset="dark">套用深色预设</button>
+            <button class="btn btn-sm" type="button" data-ath-preset="light">套用浅色预设</button>
+            <button class="btn btn-sm" type="button" id="btnAthPreview">生成动态预览</button>
+            <button class="btn btn-sm btn-primary" type="button" id="btnAthSave">保存动态样式</button>
+            <button class="btn btn-sm" type="button" id="btnAthReset">恢复默认</button>
+            <span class="hint inline" id="athResult"></span>
+          </div>
+
+          <div class="th-group-title">配色</div>
+          <div class="th-colors" id="athColors"></div>
+
+          <div class="th-group-title">字体、画布与时长</div>
+          <div class="th-form-grid">
+            <div class="th-subgroup">
+              <div class="th-sub-title">字体文件 <span class="muted">留空使用系统中文字体；导出 HTML 时会内嵌所选字体</span></div>
+              <label class="th-field">常规字体文件路径（.ttf / .ttc / .otf）
+                <input class="input" id="athFontRegular" type="text" placeholder="如 D:\fonts\SourceHanSansSC-Regular.otf">
+              </label>
+              <label class="th-field">粗体字体文件路径
+                <input class="input" id="athFontBold" type="text" placeholder="如 D:\fonts\SourceHanSansSC-Bold.otf">
+              </label>
+            </div>
+            <div class="th-subgroup">
+              <div class="th-sub-title">画布、速度与文字</div>
+              <div class="th-fields">
+                <label class="th-field">画布方向
+                  <select class="input" id="athOrientation"></select>
+                </label>
+                <label class="th-field">字号档位
+                  <select class="input" id="athFontScale">
+                    <option value="0.92">小</option>
+                    <option value="1.0" selected>标准</option>
+                    <option value="1.12">大</option>
+                  </select>
+                </label>
+                <label class="th-field">画布宽度
+                  <select class="input" id="athWidth"></select>
+                </label>
+                <label class="th-field">指标卡每行个数
+                  <select class="input" id="athCardCols"></select>
+                </label>
+                <label class="th-field">总时长（秒，8–120）
+                  <input class="input" id="athDuration" type="number" min="8" max="120" step="1" value="24">
+                </label>
+                <label class="th-field">导出帧率
+                  <select class="input" id="athFps">
+                    <option value="24">24 fps</option>
+                    <option value="30" selected>30 fps</option>
+                  </select>
+                </label>
+                <label class="th-field">头部品牌行文字
+                  <input class="input" id="athBrand" type="text" maxlength="40">
+                </label>
+                <label class="th-field">自定义页脚（留空 = 默认营收口径）
+                  <input class="input" id="athFooter" type="text" maxlength="80">
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="th-group-title">内容区块与出场顺序 <span class="muted">勾选显隐，↑↓ 调整分幕顺序；榜单作为独立幕</span></div>
+          <div class="th-sections" id="athSections"></div>
+
+          <div class="th-group-title">封面 / 榜单列 / 页脚</div>
+          <div class="th-switch-grid">
+            <label class="th-switch"><input type="checkbox" id="athShowCover" checked><span>头部封面图</span></label>
+            <label class="th-switch"><input type="checkbox" id="athShowTopTexts" checked><span>高频弹幕榜</span></label>
+            <label class="th-switch"><input type="checkbox" id="athShowTopSc" checked><span>SC 贡献榜</span></label>
+            <label class="th-switch"><input type="checkbox" id="athShowTopMedals" checked><span>粉丝牌等级分布</span></label>
+            <label class="th-switch"><input type="checkbox" id="athShowFooter" checked><span>页脚说明</span></label>
+          </div>
+
+          <div class="th-group-title">指标卡显隐</div>
+          <div class="th-switch-grid" id="athCards"></div>
+
+          <div class="th-preview ath-preview" id="athPreviewBox" hidden>
+            <div class="th-preview-bar">
+              <span class="th-preview-title">动态样式预览 <span class="muted">内置样例数据 · 使用当前未保存选项</span></span>
+              <button class="btn btn-sm" type="button" id="btnAthPreviewAgain">重新生成</button>
+              <button class="btn btn-sm" type="button" id="btnAthOpenTab">新标签页播放</button>
+              <button class="btn btn-sm" type="button" id="btnAthPreviewClose">收起</button>
+            </div>
+            <div class="ath-frame-wrap"><iframe id="athPreviewFrame" title="动态战报样式预览" sandbox="allow-scripts allow-downloads"></iframe></div>
+          </div>
+        </div>
+      </div><!-- /settings-tabpanel：animated -->
 
       <!-- 设置面板：关于与更新 -->
       <div class="settings-tabpanel" data-panel="about">
@@ -1072,6 +1186,65 @@
   </div>
 </div>
 
+<!-- 动态战报弹窗：srcdoc 播放服务端注入真实数据的单文件播放器 -->
+<div class="modal-mask" id="animatedReportMask" hidden>
+  <div class="modal animated-report-modal">
+    <div class="modal-head">
+      <span id="animatedReportTitle">动态战报</span>
+      <div>
+        <button class="btn btn-sm" id="animatedReportOpenTab" type="button" disabled>新标签页打开</button>
+        <button class="btn btn-sm" id="animatedReportClose" type="button">关闭</button>
+      </div>
+    </div>
+    <div class="animated-report-loading" id="animatedReportLoading">正在汇总完整场次数据并准备播放器…</div>
+    <div class="animated-mp4-progress" id="animatedMp4Progress" hidden role="status">
+      <span id="animatedMp4Text"></span>
+      <button class="btn btn-sm" id="animatedMp4OpenDir" type="button" hidden>打开目录</button>
+    </div>
+    <iframe class="animated-report-frame" id="animatedReportFrame"
+            title="单场动态战报预览" sandbox="allow-scripts allow-downloads"></iframe>
+    <div class="modal-foot">
+      <span class="hint" style="margin:0">MP4 在后台逐帧生成，关闭弹窗不会取消；也可在播放器内实时录制视频</span>
+      <button class="btn" id="animatedReportMp4" type="button" disabled>生成 MP4</button>
+      <button class="btn" id="animatedReportDownload" type="button" disabled>下载 HTML</button>
+      <button class="btn btn-primary" id="animatedReportSettings" type="button">动态战报设置</button>
+    </div>
+  </div>
+</div>
+
+<!-- 关心名单弹窗 -->
+<div class="modal-mask" id="caredMask" hidden>
+  <div class="modal cared-modal" role="dialog" aria-modal="true" aria-labelledby="caredTitle">
+    <div class="modal-head">
+      <span id="caredTitle">关心名单</span>
+      <button class="btn btn-sm" id="caredClose" type="button">关闭</button>
+    </div>
+    <div class="modal-body nonmono cared-body">
+      <div class="hint cared-intro">后处理去重时，名单内用户的弹幕全部保留；名单即时保存，不需要点设置页的统一保存。</div>
+      <div class="add-row cared-add-row">
+        <label class="cared-field">标识
+          <input class="input" id="caredKey" type="text" maxlength="64"
+                 placeholder="真实 UID（纯数字）或 16 位匿名 ID">
+        </label>
+        <label class="cared-field cared-note-field">备注（可留空）
+          <input class="input" id="caredNote" type="text" maxlength="60" placeholder="例如：常互动的观众">
+        </label>
+        <button class="btn btn-primary" id="btnAddCared" type="button">添加</button>
+      </div>
+      <div class="hint">匿名 ID 可在「数据分析」页的活跃用户榜一键添加；更换匿名编号密钥后旧匿名 ID 会失效，真实 UID 不受影响。</div>
+      <div class="table-scroll">
+        <table class="table cared-table">
+          <thead><tr>
+            <th>标识</th><th>备注</th><th>添加时间</th><th>操作</th>
+          </tr></thead>
+          <tbody id="caredTable"></tbody>
+        </table>
+      </div>
+      <div class="empty soft" id="caredEmpty" hidden><p>名单为空，默认所有用户平等参与去重</p></div>
+    </div>
+  </div>
+</div>
+
 <!-- 去重弹窗 -->
 <div class="modal-mask" id="dedupMask" hidden>
   <div class="modal">
@@ -1208,6 +1381,7 @@
 
 <div class="toast-wrap" id="toastWrap"></div>
 <!-- 脚本同样带 ?v=N 防缓存，改对应 js 后把 N 加一 -->
-<script src="/onboarding.js?v=15"></script>
+<script src="/onboarding.js?v=16"></script>
 <script src="/pulse-strip.js?v=9"></script>
-<script src="/app.js?v=118"></script>
+<script src="/app.js?v=125"></script>
+<script src="/animated-report-settings.js?v=11"></script>

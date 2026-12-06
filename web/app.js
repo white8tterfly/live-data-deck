@@ -207,10 +207,10 @@ function showView(name) {
   if (name === 'files') {
     if (state.filesKind === 'videos') loadVideos(); else loadFiles();
   }
-  if (name === 'analysis') initAnalysisView();
+  if (name === 'analysis') { initAnalysisView(); loadCared(); }
   if (name === 'logs') renderLogs(true);
   if (name === 'settings') {
-    fillSettings(); loadCared(); loadTheme(); loadDs();
+    fillSettings(); loadTheme(); loadAth(); loadDs();
     const about = document.querySelector('.settings-tabpanel[data-panel="about"]');
     if (about && about.classList.contains('active')) loadUpdateStatus({ silent: true });
   }
@@ -1987,7 +1987,8 @@ async function loadFiles() {
       <td>
         <button class="btn btn-sm" data-preview="${fmt.esc(f.path)}">预览</button>
         ${state.filesKind === 'records'
-          ? `<button class="btn btn-sm btn-primary" data-report="${fmt.esc(f.path)}">战报</button>` : ''}
+          ? `<button class="btn btn-sm btn-primary" data-report="${fmt.esc(f.path)}">静态战报</button>
+             <button class="btn btn-sm" data-animated-report="${fmt.esc(f.path)}">动态战报</button>` : ''}
         ${state.filesKind === 'records' && !f.deduped
           ? `<button class="btn btn-sm op-dedup" data-dedup="${fmt.esc(f.path)}">去重</button>`
           : f.deduped ? '<span class="row-state-tag deduped op-dedup">已去重</span>' : ''}
@@ -2108,7 +2109,7 @@ function videoRow(s) {
         : ''}
       ${s.ongoing || !s.jsonl_exists ? '' : `<button class="btn btn-sm" data-assregen="${fmt.esc(s.base)}"
               data-vup="${fmt.esc(s.vup)}"
-              title="按当前「设置 → 弹幕样式」从本场弹幕记录重新生成 ASS 字幕（已有文件会覆盖）">${s.ass ? '重新生成字幕' : '生成弹幕字幕'}</button>`}
+              title="按当前「设置 → 弹幕与字幕」从本场弹幕记录重新生成 ASS 字幕（已有文件会覆盖）">${s.ass ? '重新生成字幕' : '生成弹幕字幕'}</button>`}
       ${(s.exports || []).map((f) => `
         <a class="btn btn-sm" href="${videoDl(s.vup, f.file)}"
            title="下载烧录完成的成品视频（弹幕已压进画面，任何播放器可直接播放、可直接分享）：${fmt.esc(f.file)}（${fmt.size(f.size)}）">下载弹幕版</a>`).join('')}
@@ -3055,9 +3056,30 @@ const EFF_PATH_API = {
   logs: '/api/logs/open-folder',
   video: '/api/videos/open-folder',
   report: '/api/report/open-folder',
+  animatedReport: '/api/report/animated/open-folder',
   clipClean: '/api/videos/clips/clean/open-folder',
   clipDanmaku: '/api/videos/clips/danmaku/open-folder',
 };
+async function loadAnimatedVideoStatus() {
+  const el = $('#animatedVideoStatus');
+  if (!el) return;
+  try {
+    const st = await api('/api/animated-video/status');
+    const missing = [];
+    if (!st.ffmpeg?.available || st.ffmpeg.libx264 === false) {
+      missing.push('含 libx264 的 ffmpeg');
+    }
+    if (!st.browser?.available) missing.push('Edge / Chrome');
+    el.classList.toggle('is-error', missing.length > 0);
+    el.textContent = missing.length
+      ? `自动 MP4 暂不可用：缺少 ${missing.join(' 和 ')}。HTML 战报不受影响；安装后重新打开设置页`
+      : `出片环境就绪：${st.ffmpeg.version || 'ffmpeg'} · ${st.browser.name}；无需另外安装 Python 浏览器库`;
+  } catch (err) {
+    el.classList.add('is-error');
+    el.textContent = `出片环境检测失败：${err.message}`;
+  }
+}
+
 const effPathPending = new WeakSet();
 async function openEffPath(el) {
   if (!el || effPathPending.has(el)) return;
@@ -3089,14 +3111,15 @@ document.addEventListener('keydown', (e) => {
 
 /* 设置 */
 /* 设置页子标签 */
-const SETTINGS_TABS = ['base', 'video', 'ds', 'ai', 'cared', 'theme', 'about'];
+const SETTINGS_TABS = ['base', 'record', 'video', 'ds', 'ai', 'theme', 'animated', 'about'];
 const SETTINGS_TAB_HINT = {
   base: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
+  record: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
   video: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
   ds: '弹幕样式在本页独立即时保存，与上方的统一保存无关',
   ai: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
-  cared: '关心名单即时保存，与上方的统一保存无关',
-  theme: '自动战报随页面底部统一保存；战报样式在本页独立保存，与统一保存无关',
+  theme: '静态自动战报随页面底部统一保存；静态样式在本页独立保存，与统一保存无关',
+  animated: '动态自动战报随页面底部统一保存；动态配色与内容在本页独立保存，不影响静态 PNG',
   about: '更新检查只访问 GitHub / Gitee 公开的版本信息；升级包必须通过 SHA256 校验才会安装',
 };
 /* 弹幕样式实时预览的运行状态（var 声明避免本 IIFE 执行时的 TDZ 问题） */
@@ -3112,6 +3135,7 @@ function switchSettingsTab(tab) {
   if (typeof startDsPreview === 'function' && typeof stopDsPreview === 'function') {
     if (tab === 'ds') startDsPreview(); else stopDsPreview();
   }
+  if (typeof stopAthPreview === 'function' && tab !== 'animated') stopAthPreview();
   if (tab === 'about') loadUpdateStatus({ silent: true });
   try { localStorage.setItem('ldd-settings-tab', tab); } catch (e) { /* ignore */ }
 }
@@ -3141,6 +3165,13 @@ function fillSettings() {
   $('#setReportDir').value = s.report_dir || '';
   updateReportDirEff();
   $('#setReportHook').value = s.report_hook_cmd || '';
+  $('#swAutoAnimatedReport').checked = !!s.auto_animated_report;
+  $('#swAutoAnimatedMp4').checked = !!s.auto_animated_mp4;
+  $('#setAnimatedReportDir').value = s.animated_report_dir || '';
+  updateAnimatedReportDirEff();
+  $('#setAnimatedReportHook').value = s.animated_report_hook_cmd || '';
+  $('#setAnimatedMp4Hook').value = s.animated_mp4_hook_cmd || '';
+  loadAnimatedVideoStatus();
   $('#swSc').checked = s.record_sc !== false;
   $('#swGifts').checked = !!s.record_gifts;
   $('#swEmoticon').checked = s.filter_pure_emoticon !== false;
@@ -3201,6 +3232,8 @@ function setSettingsDirty(v) {
 
 const SETTINGS_FIELDS = ['#setSess', '#setSalt', '#setDataDir', '#setLogDir',
   '#swAutoReport', '#setReportDir', '#setReportHook',
+  '#swAutoAnimatedReport', '#swAutoAnimatedMp4', '#setAnimatedReportDir',
+  '#setAnimatedReportHook', '#setAnimatedMp4Hook',
   '#swSc', '#swGifts', '#swEmoticon', '#setTitleKeywords', '#swModeration', '#swAnon', '#swSanitize', '#swAutoStart',
   '#swAutostart', '#setPoll', '#setIdle', '#setUpdateSource',
   '#swVideoEnabled', '#setVideoQn', '#setVideoMinFree', '#setVideoDir',
@@ -3227,6 +3260,11 @@ function collectSettingsPatch() {
     auto_report: $('#swAutoReport').checked,
     report_dir: $('#setReportDir').value.trim(),
     report_hook_cmd: $('#setReportHook').value.trim(),
+    auto_animated_report: $('#swAutoAnimatedReport').checked,
+    auto_animated_mp4: $('#swAutoAnimatedMp4').checked,
+    animated_report_dir: $('#setAnimatedReportDir').value.trim(),
+    animated_report_hook_cmd: $('#setAnimatedReportHook').value.trim(),
+    animated_mp4_hook_cmd: $('#setAnimatedMp4Hook').value.trim(),
     record_sc: $('#swSc').checked,
     record_gifts: $('#swGifts').checked,
     filter_pure_emoticon: $('#swEmoticon').checked,
@@ -3800,12 +3838,20 @@ function updateReportDirEff() {
   $('#reportDirEff').textContent = custom || `${dataBase}\\reports`;
 }
 $('#setReportDir').addEventListener('input', updateReportDirEff);
+function updateAnimatedReportDirEff() {
+  const custom = $('#setAnimatedReportDir').value.trim().replace(/^"|"$/g, '');
+  const dataBase = $('#setDataDir').value.trim().replace(/^"|"$/g, '')
+    || state.settings.data_dir_effective || '—';
+  $('#animatedReportDirEff').textContent = custom || `${dataBase}\\animated_reports`;
+}
+$('#setAnimatedReportDir').addEventListener('input', updateAnimatedReportDirEff);
 $('#setDataDir').addEventListener('input', () => {
   $('#dataDirEff').textContent = $('#setDataDir').value.trim().replace(/^"|"$/g, '')
     || state.settings.data_dir_effective || '—';
   updateVideoDirEff();
   updateLogDirEff();
   updateReportDirEff();
+  updateAnimatedReportDirEff();
 });
 
 $('#btnTestCookie').addEventListener('click', async () => {
@@ -3861,44 +3907,121 @@ $('#btnTestLlm').addEventListener('click', async () => {
   } catch (err) { out.textContent = '❌ ' + err.message; }
 });
 
-/* 关心用户名单 */
-/* 拉取关心用户名单并渲染表格；返回 key 集合供分析页复用 */
-async function loadCared() {
-  let list = [];
-  try { list = (await api('/api/cared-users')).cared_users || []; }
-  catch (err) { /* 静默，设置页其它内容不受影响 */ }
+/* 关心用户名单：入口在数据分析的去重区，弹窗内即时增删。
+   同一批 key 也用于活跃用户榜的「已关心」状态。 */
+let caredLoadSeq = 0;
+let caredLastFocus = null;
+
+function syncCaredRankButtons() {
+  $$('#analysisReport [data-addcared]').forEach((btn) => {
+    const cared = ana.caredSet.has(btn.dataset.addcared);
+    btn.disabled = cared;
+    btn.classList.toggle('done', cared);
+    btn.textContent = cared ? '已关心' : '⭐ 关心';
+  });
+}
+
+function renderCared(list) {
   const tb = $('#caredTable');
   $('#caredEmpty').hidden = list.length > 0;
   tb.innerHTML = list.map((u) => `
     <tr>
-      <td class="mono">${fmt.esc(u.key)}</td>
-      <td>${fmt.esc(u.note || '')}</td>
-      <td>${u.added_at ? new Date(u.added_at * 1000).toLocaleString('zh-CN', { hour12: false }) : '—'}</td>
-      <td><button class="btn btn-sm btn-danger" data-cared-del="${fmt.esc(u.key)}">删除</button></td>
+      <td class="mono" data-label="标识">${fmt.esc(u.key)}</td>
+      <td data-label="备注">${fmt.esc(u.note || '')}</td>
+      <td data-label="添加时间">${u.added_at ? new Date(u.added_at * 1000).toLocaleString('zh-CN', { hour12: false }) : '—'}</td>
+      <td data-label="操作"><button class="btn btn-sm btn-danger" data-cared-del="${fmt.esc(u.key)}">删除</button></td>
     </tr>`).join('');
-  return new Set(list.map((u) => u.key));
+  $('#caredCount').textContent = String(list.length);
+  syncCaredRankButtons();
 }
 
-$('#btnAddCared').addEventListener('click', async () => {
-  const key = $('#caredKey').value.trim();
-  const note = $('#caredNote').value.trim();
-  if (!key) return toast('请填写 UID 或匿名 ID', 'warn');
+/* 拉取失败时保留上一次名单，避免一次网络抖动把已有列表和按钮状态清空 */
+async function loadCared(opts = {}) {
+  const seq = ++caredLoadSeq;
+  try {
+    const list = (await api('/api/cared-users')).cared_users || [];
+    if (seq !== caredLoadSeq) return ana.caredSet;
+    ana.caredSet = new Set(list.map((u) => u.key));
+    renderCared(list);
+    return ana.caredSet;
+  } catch (err) {
+    if (opts.reportError || !$('#caredMask').hidden) toast(err.message, 'err');
+    return ana.caredSet;
+  }
+}
+
+function openCaredMask() {
+  caredLastFocus = document.activeElement;
+  $('#caredMask').hidden = false;
+  $('#btnManageCared').setAttribute('aria-expanded', 'true');
+  loadCared({ reportError: true });
+  $('#caredKey').focus();
+}
+
+function closeCaredMask() {
+  if ($('#caredMask').hidden) return;
+  $('#caredMask').hidden = true;
+  $('#btnManageCared').setAttribute('aria-expanded', 'false');
+  if (caredLastFocus && typeof caredLastFocus.focus === 'function') caredLastFocus.focus();
+}
+
+$('#btnManageCared').addEventListener('click', openCaredMask);
+$('#caredClose').addEventListener('click', closeCaredMask);
+$('#caredMask').addEventListener('click', (e) => {
+  if (e.target.id === 'caredMask') closeCaredMask();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('#caredMask').hidden) closeCaredMask();
+});
+
+async function addCaredUser() {
+  const keyInput = $('#caredKey');
+  const noteInput = $('#caredNote');
+  const btn = $('#btnAddCared');
+  const key = keyInput.value.trim();
+  const note = noteInput.value.trim();
+  if (!key) {
+    toast('请填写 UID 或匿名 ID', 'warn');
+    keyInput.focus();
+    return;
+  }
+  if (btn.disabled) return;
+  btn.disabled = true;
   try {
     await api('/api/cared-users', { method: 'POST', body: { key, note } });
-    $('#caredKey').value = ''; $('#caredNote').value = '';
+    keyInput.value = '';
+    noteInput.value = '';
     toast('已加入关心名单', 'ok');
-    loadCared();
-  } catch (err) { toast(err.message, 'err'); }
+    await loadCared({ reportError: true });
+    keyInput.focus();
+  } catch (err) {
+    toast(err.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$('#btnAddCared').addEventListener('click', addCaredUser);
+$('#caredMask .add-row').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+  e.preventDefault();
+  addCaredUser();
 });
 
 $('#caredTable').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-cared-del]');
-  if (!btn) return;
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
   try {
     await api(`/api/cared-users/${encodeURIComponent(btn.dataset.caredDel)}`, { method: 'DELETE' });
     toast('已移出关心名单', 'ok');
-    loadCared();
-  } catch (err) { toast(err.message, 'err'); }
+    await loadCared({ reportError: true });
+  } catch (err) {
+    toast(err.message, 'err');
+  } finally {
+    /* 删除成功但列表刷新失败时，旧行仍保留，必须允许重试 */
+    btn.disabled = false;
+  }
 });
 
 /* 战报样式 */
@@ -4991,6 +5114,7 @@ $('#analysisReport').addEventListener('click', async (e) => {
       caredBtn.classList.add('done');
       caredBtn.disabled = true;
       ana.caredSet.add(uid);
+      $('#caredCount').textContent = String(ana.caredSet.size);
       toast(`已将 ${uname} 加入关心名单`, 'ok');
     } catch (err) { toast(err.message, 'err'); }
     return;

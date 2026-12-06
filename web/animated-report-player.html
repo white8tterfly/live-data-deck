@@ -1,0 +1,1046 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>直播数据舱 · 动态战报</title>
+<style>
+  :root { color-scheme: dark; --accent: #FB7299; }
+  * { box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; margin: 0; }
+  body {
+    overflow: hidden;
+    background: #080a0f;
+    color: #e9ecf3;
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  }
+  button, input { font: inherit; }
+  button {
+    min-width: 64px; height: 34px; padding: 0 12px; white-space: nowrap;
+    border: 1px solid #30384a; border-radius: 8px;
+    background: #171b26; color: #b8c0d0; cursor: pointer;
+    transition: transform .12s ease, background .12s ease, color .12s ease;
+  }
+  button:hover { background: #202635; color: #fff; }
+  button:active { transform: scale(.97); }
+  button:disabled { opacity: .45; cursor: not-allowed; transform: none; }
+  button.primary { border-color: var(--accent); color: #fff; background: rgba(251,114,153,.16); }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+  .deck {
+    width: min(calc(100vw - 24px), calc((100dvh - 142px) * var(--ar, 9 / 16)));
+    margin: 0 auto; padding: 12px 0;
+    display: flex; flex-direction: column; gap: 9px;
+  }
+  .stage {
+    position: relative; width: 100%; aspect-ratio: var(--ratio, 9 / 16);
+    overflow: hidden; border: 1px solid #272e40; border-radius: 14px;
+    background: #0d0f15; box-shadow: 0 18px 60px rgba(0,0,0,.38);
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+  .loading {
+    position: absolute; inset: 0; display: grid; place-items: center;
+    background: rgba(8,10,15,.82); color: #a6aec2; font-size: 14px;
+  }
+  .controls {
+    display: grid; grid-template-columns: auto auto auto 1fr auto auto auto;
+    align-items: center; gap: 7px; padding: 8px 10px;
+    border: 1px solid #272e40; border-radius: 12px; background: #121620;
+  }
+  .timecode {
+    color: #8b94a8; font: 12px/1.2 Consolas, monospace;
+    font-variant-numeric: tabular-nums; white-space: nowrap; padding: 0 4px;
+  }
+  .seek { grid-column: 1 / -1; width: 100%; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+  .status { min-height: 18px; margin: -3px 2px 0; color: #8b94a8; font-size: 12px; }
+  .status.error { color: #ff8da3; }
+  body.record { background: #000; }
+  body.record .deck { width: min(100vw, calc(100dvh * var(--ar, 9 / 16))); padding: 0; gap: 0; }
+  body.record .stage { border: 0; border-radius: 0; box-shadow: none; }
+  body.record .controls, body.record .status { display: none; }
+  @media (max-width: 720px) {
+    .deck { width: min(calc(100vw - 14px), calc((100dvh - 190px) * var(--ar, 9 / 16))); padding: 7px 0; }
+    .controls { grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 7px 5px; }
+    #play { grid-column: 1 / span 2; grid-row: 1; }
+    #restart { grid-column: 3 / span 2; grid-row: 1; }
+    #last { grid-column: 5 / span 2; grid-row: 1; }
+    .timecode { grid-column: 7 / -1; grid-row: 1; justify-self: end; }
+    #savePng { grid-column: 1 / span 4; grid-row: 2; }
+    #saveHtml { grid-column: 5 / span 4; grid-row: 2; }
+    #recordVideo { grid-column: 9 / span 4; grid-row: 2; }
+    button { min-width: 0; width: 100%; padding: 0 4px; font-size: 12px; }
+  }
+  @media (prefers-reduced-motion: reduce) { button { transition: none; } }
+</style>
+<style>
+__FONT_CSS__
+</style>
+</head>
+<body>
+<main class="deck">
+  <div class="stage" id="stage">
+    <canvas id="canvas" width="1080" height="1920" role="img" aria-label="单场直播动态战报"></canvas>
+    <div class="loading" id="loading">正在准备战报…</div>
+  </div>
+  <div class="controls" id="controls" aria-label="动态战报控制">
+    <button type="button" id="play">播放</button>
+    <button type="button" id="restart">重播</button>
+    <button type="button" id="last">终帧</button>
+    <span class="timecode" id="timecode">00:00 / 00:24</span>
+    <button class="export" type="button" id="savePng">下载 PNG</button>
+    <button class="export" type="button" id="saveHtml">下载 HTML</button>
+    <button class="export primary" type="button" id="recordVideo">录制视频</button>
+    <input class="seek" id="seek" type="range" min="0" max="719" value="0" step="1" aria-label="播放进度">
+  </div>
+  <div class="status" id="status" role="status"></div>
+</main>
+<script id="report-data" type="application/json">__REPORT_JSON__</script>
+<script>
+(() => {
+  'use strict';
+
+  const payload = JSON.parse(document.getElementById('report-data').textContent);
+  const summary = payload.summary || {};
+  const theme = payload.theme || {};
+  const params = new URLSearchParams(location.search);
+  const FPS = Number(theme.fps) || 30;
+  const DURATION = Math.max(8, Number(theme.duration) || 24);
+  const FRAMES = Math.max(1, Math.round(FPS * DURATION));
+  const LAST = FRAMES - 1;
+  const PORTRAIT = theme.orientation !== 'landscape';
+  const W = Math.max(320, Number(theme.width) || (PORTRAIT ? 1080 : 1920));
+  const H = Math.round(PORTRAIT ? W * 16 / 9 : W * 9 / 16);
+  const U = W / (PORTRAIT ? 1080 : 1920);
+  const M = (PORTRAIT ? 64 : 72) * U;
+  const CW = W - M * 2;
+  const FONT_SCALE = Math.max(.8, Number(theme.font_scale) || 1);
+  const COLOR = {
+    bg: theme.bg || '#0D0F15', panel: theme.panel || '#171B26',
+    panel2: theme.panel2 || '#1D2230', border: theme.border || '#272E40',
+    text: theme.text || '#E9ECF3', text2: theme.text2 || '#A6AEC2',
+    text3: theme.text3 || '#6B7488', primary: theme.primary || '#FB7299',
+    gold: theme.gold || '#F6B93B', blue: theme.blue || '#5B9DFF',
+    red: theme.red || '#FF5C7C', area_pop: theme.area_pop || '#3C202E'
+  };
+  const FONT_REGULAR = 'LDDReportRegular, "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
+  const FONT_BOLD = 'LDDReportBold, "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
+  const NUM_FONT = 'Consolas, "SFMono-Regular", "Microsoft YaHei", monospace';
+  const SECTION_LABELS = {
+    summary: '头部信息', cards: '核心数据', aud: '房间观众曲线',
+    revenue: '营收曲线', dm: '弹幕时间分布', ranklists: '贡献榜单'
+  };
+  const RANK_LABELS = {
+    top_texts: '高频弹幕 Top10', top_sc: 'SC 贡献榜 Top5',
+    top_medals: '粉丝牌等级分布'
+  };
+  const CARD_LABELS = {
+    aud_peak: '峰值房间观众', danmaku: '弹幕总数', users: '发言观众',
+    pop_peak: '峰值人气', pop_avg: '平均人气', revenue: '总营收',
+    sc: 'SC 条数 / 金额', gift: '金礼物营收', dm_peak: '弹幕峰值',
+    rate: '互动速率', watched: '累计看过'
+  };
+  const CARD_ORDER = ['aud_peak', 'danmaku', 'users', 'pop_peak', 'pop_avg',
+    'revenue', 'sc', 'gift', 'dm_peak', 'rate', 'watched'];
+
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  canvas.width = W;
+  canvas.height = H;
+  const playButton = document.getElementById('play');
+  const restartButton = document.getElementById('restart');
+  const lastButton = document.getElementById('last');
+  const seek = document.getElementById('seek');
+  const timecode = document.getElementById('timecode');
+  const statusEl = document.getElementById('status');
+  const loading = document.getElementById('loading');
+  const stage = document.getElementById('stage');
+  const deck = document.querySelector('.deck');
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  let frame = 0;
+  let playing = false;
+  let timerId = 0;
+  let lastClock = 0;
+  let ready = false;
+  let recorder = null;
+  let recordChunks = [];
+  let recording = false;
+  let recordCancelled = false;
+  let recordFailed = false;
+  let recordCompleted = false;
+  let recordSeq = 0;
+  let coverImage = null;
+  // 在首帧绘制和控件状态变化前留存文档；数据脚本不会被 Canvas 操作改写
+  const sourceHtml = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+
+  document.documentElement.style.setProperty('--ar', String(W / H));
+  document.documentElement.style.setProperty('--ratio', `${W} / ${H}`);
+  seek.max = String(LAST);
+  stage.setAttribute('aria-label', `${PORTRAIT ? '竖屏' : '横屏'}动态战报，${W}×${H}`);
+
+  function clamp(v, lo = 0, hi = 1) { return Math.min(hi, Math.max(lo, v)); }
+  function easeOut(p) { return 1 - Math.pow(1 - clamp(p), 4); }
+  function easeInOut(p) {
+    p = clamp(p);
+    return p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+  }
+  function fmtInt(v) { return Math.round(Number(v) || 0).toLocaleString('en-US'); }
+  function fmtMoney(v) { return `¥${fmtInt(v)}`; }
+  function fmtDuration(sec) {
+    sec = Math.max(0, Math.round(Number(sec) || 0));
+    const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);
+    if (h) return `${h}小时${m}分`;
+    if (m) return `${m}分钟`;
+    return `${sec}秒`;
+  }
+  function fmtClock(sec) {
+    sec = Math.max(0, Number(sec) || 0);
+    const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  function hexAlpha(hex, alpha) {
+    let value = String(hex || '#000000').replace('#', '');
+    if (value.length === 3) value = value.split('').map((c) => c + c).join('');
+    const n = parseInt(value, 16);
+    if (!Number.isFinite(n) || value.length !== 6) return `rgba(0,0,0,${alpha})`;
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+  }
+
+  function rr(x, y, w, h, r) {
+    r = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+  function panel(x, y, w, h, fill = COLOR.panel, radius = 18 * U) {
+    rr(x, y, w, h, radius);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = COLOR.border;
+    ctx.lineWidth = Math.max(1, U);
+    ctx.stroke();
+  }
+  function setFont(size, weight = 400, mono = false) {
+    const px = Math.max(8, size * U * (mono ? 1 : FONT_SCALE));
+    ctx.font = `${weight} ${px}px ${mono ? NUM_FONT : (weight >= 600 ? FONT_BOLD : FONT_REGULAR)}`;
+    return px;
+  }
+  function text(value, x, y, size, color = COLOR.text, weight = 400,
+                align = 'left', baseline = 'alphabetic', mono = false) {
+    setFont(size, weight, mono);
+    ctx.fillStyle = color;
+    ctx.textAlign = align;
+    ctx.textBaseline = baseline;
+    ctx.fillText(String(value ?? ''), x, y);
+  }
+  function fitText(value, x, y, maxWidth, size, color, weight = 400,
+                   minSize = 12, align = 'left', mono = false) {
+    let actual = size;
+    while (actual > minSize) {
+      const px = setFont(actual, weight, mono);
+      if (ctx.measureText(String(value ?? '')).width <= maxWidth) break;
+      actual -= 1;
+      if (px <= 9) break;
+    }
+    text(value, x, y, actual, color, weight, align, 'alphabetic', mono);
+    return actual;
+  }
+  function wrapLines(value, maxWidth, size, weight = 400, maxLines = 2) {
+    const lines = [];
+    let current = '';
+    setFont(size, weight);
+    for (const ch of String(value || '')) {
+      if (ch === '\n') { lines.push(current); current = ''; continue; }
+      if (ctx.measureText(current + ch).width > maxWidth && current) {
+        lines.push(current);
+        current = ch;
+        if (lines.length >= maxLines) break;
+      } else current += ch;
+    }
+    if (lines.length < maxLines && current) lines.push(current);
+    if (lines.length > maxLines) lines.length = maxLines;
+    const last = lines[maxLines - 1];
+    if (last && lines.length === maxLines) {
+      let clipped = last;
+      while (clipped.length > 1 && ctx.measureText(clipped + '…').width > maxWidth) {
+        clipped = clipped.slice(0, -1);
+      }
+      if (clipped !== last) lines[maxLines - 1] = clipped + '…';
+    }
+    return lines;
+  }
+
+  function activeCards() {
+    return CARD_ORDER.filter((key) => theme[`card_${key}`] !== false);
+  }
+  function activeRanks() {
+    return ['top_texts', 'top_sc', 'top_medals']
+      .filter((key) => theme[`show_${key}`] !== false);
+  }
+
+  let scenes = [];
+  function buildScenes() {
+    const defs = [];
+    const ordered = Array.isArray(theme.sections) && theme.sections.length
+      ? theme.sections : ['summary', 'cards', 'aud', 'revenue', 'dm', 'ranklists'];
+    ordered.forEach((key) => {
+      if (key === 'ranklists') {
+        if (theme.show_ranklists === false) return;
+        activeRanks().forEach((rank) => defs.push({ id: `rank:${rank}`, rank, weight: 1 }));
+      } else if (SECTION_LABELS[key] && theme[`show_${key}`] !== false) {
+        defs.push({ id: key, weight: key === 'cards' ? 1.25 : 1.1 });
+      }
+    });
+    if (!defs.length) defs.push({ id: 'empty', weight: 1 });
+    const total = defs.reduce((sum, sc) => sum + sc.weight, 0);
+    let start = 0;
+    scenes = defs.map((sc) => {
+      const duration = DURATION * sc.weight / total;
+      const result = { ...sc, start, duration };
+      start += duration;
+      return result;
+    });
+  }
+
+  function drawBackground() {
+    ctx.fillStyle = COLOR.bg;
+    ctx.fillRect(0, 0, W, H);
+    let glow = ctx.createRadialGradient(W * .88, H * .04, 0, W * .88, H * .04, W * .7);
+    glow.addColorStop(0, hexAlpha(COLOR.primary, .10));
+    glow.addColorStop(1, hexAlpha(COLOR.primary, 0));
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, W, H);
+    glow = ctx.createRadialGradient(W * .08, H * .86, 0, W * .08, H * .86, W * .62);
+    glow.addColorStop(0, hexAlpha(COLOR.blue, .055));
+    glow.addColorStop(1, hexAlpha(COLOR.blue, 0));
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  function drawChrome(scene, index, local) {
+    const top = 22 * U;
+    ctx.fillStyle = COLOR.panel2;
+    ctx.fillRect(0, 0, W, Math.max(3, 5 * U));
+    ctx.fillStyle = COLOR.primary;
+    ctx.fillRect(0, 0, W * clamp(frame / LAST), Math.max(3, 5 * U));
+    fitText(theme.brand || '直 播 数 据 舱 · 单 场 战 报', M, 70 * U, CW * .68,
+      19, COLOR.primary, 700, 12);
+    text(`${String(index + 1).padStart(2, '0')} / ${String(scenes.length).padStart(2, '0')}`,
+      W - M, 68 * U, 16, COLOR.text3, 400, 'right', 'alphabetic', true);
+    if (theme.show_footer !== false) {
+      const note = theme.footer_note || '营收口径：SC + 金礼物（金瓜子÷1000），免费礼物不计';
+      fitText(note, M, H - 42 * U, CW, 14, COLOR.text3, 400, 10);
+    }
+    if (scene.id !== 'summary') {
+      const title = scene.id.startsWith('rank:')
+        ? RANK_LABELS[scene.rank] : SECTION_LABELS[scene.id];
+      const enter = easeOut(local / .16);
+      ctx.save();
+      ctx.globalAlpha = enter;
+      text(title, M, 164 * U, PORTRAIT ? 38 : 34, COLOR.text, 700);
+      ctx.restore();
+    }
+  }
+
+  function drawCover(x, y, w, h, alpha = 1) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    rr(x, y, w, h, 18 * U);
+    ctx.clip();
+    ctx.fillStyle = COLOR.panel2;
+    ctx.fillRect(x, y, w, h);
+    if (coverImage) {
+      const scale = Math.max(w / coverImage.width, h / coverImage.height);
+      const dw = coverImage.width * scale, dh = coverImage.height * scale;
+      ctx.drawImage(coverImage, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+      const shade = ctx.createLinearGradient(0, y, 0, y + h);
+      shade.addColorStop(.55, 'rgba(0,0,0,0)');
+      shade.addColorStop(1, 'rgba(0,0,0,.42)');
+      ctx.fillStyle = shade;
+      ctx.fillRect(x, y, w, h);
+    } else {
+      text('暂无封面', x + w / 2, y + h / 2, 20, COLOR.text3, 400, 'center', 'middle');
+    }
+    ctx.restore();
+    rr(x, y, w, h, 18 * U);
+    ctx.strokeStyle = COLOR.border;
+    ctx.lineWidth = U;
+    ctx.stroke();
+  }
+
+  function drawSummary(local) {
+    const p = easeOut((local - .04) / .45);
+    const contentTop = 205 * U;
+    if (PORTRAIT) {
+      const coverW = CW, coverH = CW * 9 / 16;
+      if (theme.show_cover !== false) {
+        drawCover(M, contentTop, coverW, coverH, p);
+      }
+      const textY = contentTop + (theme.show_cover !== false ? coverH + 48 * U : 20 * U);
+      const titleSize = 46;
+      const lines = wrapLines(summary.title || '（未获取到直播标题）', CW, titleSize, 700, 3);
+      lines.forEach((line, i) => text(line, M, textY + i * 62 * U, titleSize,
+        COLOR.text, 700));
+      const metaY = textY + lines.length * 62 * U + 22 * U;
+      fitText(`${summary.anchor || summary.vup || '未知主播'}　房间号 ${summary.room_id || '—'}`,
+        M, metaY, CW, 24, COLOR.text2, 400, 16);
+      text(`${summary.date || '日期未知'}　直播时长 ${fmtDuration(summary.span_sec)}`,
+        M, metaY + 44 * U, 20, COLOR.text3);
+      if (summary.live_start) {
+        text(`开播 ${String(summary.live_start).slice(11, 16)}`,
+          M, metaY + 80 * U, 18, COLOR.text3);
+      }
+      const watched = summary.watched_show || summary.watched_recorded;
+      if (watched) text(`累计看过：${watched}`, M, metaY + 120 * U, 20, COLOR.gold);
+    } else {
+      const showCover = theme.show_cover !== false;
+      const coverW = showCover ? CW * .47 : 0;
+      const coverH = showCover ? coverW * 9 / 16 : 0;
+      if (showCover) drawCover(M, contentTop, coverW, coverH, p);
+      const tx = showCover ? M + coverW + 48 * U : M;
+      const tw = showCover ? CW - coverW - 48 * U : CW;
+      const lines = wrapLines(summary.title || '（未获取到直播标题）', tw, 44, 700, 3);
+      lines.forEach((line, i) => text(line, tx, contentTop + 40 * U + i * 60 * U,
+        44, COLOR.text, 700));
+      const y = contentTop + 250 * U;
+      text(`${summary.anchor || summary.vup || '未知主播'}　房间号 ${summary.room_id || '—'}`,
+        tx, y, 24, COLOR.text2);
+      text(`${summary.date || '日期未知'}　直播时长 ${fmtDuration(summary.span_sec)}`,
+        tx, y + 48 * U, 20, COLOR.text3);
+      if (summary.live_start) text(`开播 ${String(summary.live_start).slice(11, 16)}`,
+        tx, y + 86 * U, 18, COLOR.text3);
+      const watched = summary.watched_show || summary.watched_recorded;
+      if (watched) text(`累计看过：${watched}`, tx, y + 132 * U, 20, COLOR.gold);
+    }
+  }
+
+  function cardValue(key, p) {
+    const n = (v) => fmtInt((Number(v) || 0) * p);
+    switch (key) {
+      case 'aud_peak': return summary.has_aud ? n(summary.aud_peak) : '—';
+      case 'danmaku': return n(summary.danmaku);
+      case 'users': return n(summary.users);
+      case 'pop_peak': return summary.has_pop ? n(summary.pop_peak) : '—';
+      case 'pop_avg': return summary.has_pop ? n(summary.pop_avg) : '—';
+      case 'revenue': return summary.has_rev || Number(summary.revenue) ? fmtMoney((Number(summary.revenue) || 0) * p) : '¥0';
+      case 'sc': return `${fmtInt((summary.sc_count || 0) * p)} / ${fmtMoney((summary.sc_amount || 0) * p)}`;
+      case 'gift': return `${fmtMoney((summary.gift_amount || 0) * p)}（${fmtInt((summary.gift_count || 0) * p)}件）`;
+      case 'dm_peak': return `${n(summary.dm_peak && summary.dm_peak.count)} 条/分`;
+      case 'rate': {
+        const rate = summary.span_sec ? summary.danmaku / summary.span_sec * 60 : 0;
+        return `${((rate || 0) * p).toFixed(1)} 条/分`;
+      }
+      case 'watched': return summary.watched_show || summary.watched_recorded || '—';
+      default: return '—';
+    }
+  }
+  function cardColor(key) {
+    if (key === 'revenue' || key === 'sc' || key === 'watched') return COLOR.gold;
+    if (key === 'pop_peak') return COLOR.primary;
+    if (key === 'aud_peak' || key === 'rate') return COLOR.blue;
+    return COLOR.text;
+  }
+
+  function drawCards(local) {
+    const keys = activeCards();
+    if (!keys.length) {
+      text('未选择指标卡', W / 2, H * .48, 24, COLOR.text3, 400, 'center');
+      return;
+    }
+    const cols = Math.max(1, Math.min(6, Number(theme.card_cols) || (PORTRAIT ? 3 : 5)));
+    const gap = 16 * U;
+    const rows = Math.ceil(keys.length / cols);
+    const top = 215 * U;
+    const bottom = H - 105 * U;
+    const available = bottom - top;
+    const rowGap = 16 * U;
+    const perRow = (available - rowGap * (rows - 1)) / rows;
+    const cardH = Math.min(300 * U, Math.max(130 * U, perRow));
+    const totalH = rows * cardH + rowGap * (rows - 1);
+    const startY = top + Math.max(0, (available - totalH) / 2);
+    const cardW = (CW - gap * (cols - 1)) / cols;
+    const p = easeOut((local - .08) / .55);
+    keys.forEach((key, i) => {
+      const row = Math.floor(i / cols), col = i % cols;
+      const x = M + col * (cardW + gap);
+      const y = startY + row * (cardH + rowGap);
+      const enter = easeOut(clamp((local - .06 - i * .025) / .25));
+      ctx.save();
+      ctx.globalAlpha = enter;
+      const dy = (1 - enter) * 22 * U;
+      panel(x, y + dy, cardW, cardH);
+      text(CARD_LABELS[key] || key, x + 22 * U, y + dy + 42 * U,
+        PORTRAIT ? 18 : 17, COLOR.text2);
+      const valueSize = key === 'gift' || key === 'sc' ? 28 : 38;
+      fitText(cardValue(key, p), x + 22 * U, y + dy + cardH * .70,
+        cardW - 44 * U, valueSize, cardColor(key), 700, 13, 'left', true);
+      ctx.restore();
+    });
+  }
+
+  function chartLayout(maxValue = 0, format = fmtInt) {
+    setFont(13, 400);
+    const axisText = format(maxValue);
+    const axisW = Math.min(CW * .35, ctx.measureText(axisText).width + 22 * U);
+    return { x: M + axisW, y: 245 * U, w: CW - axisW - 20 * U, h: H - 420 * U };
+  }
+
+  function timeTicks(points) {
+    if (!points.length) return [];
+    const t0 = Number(points[0][0]) || 0;
+    const t1 = Number(points[points.length - 1][0]) || t0;
+    return [0, 1, 2, 3, 4].map((i) => ({
+      label: t0 ? new Date((t0 + (t1 - t0) * i / 4) * 1000)
+        .toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }) : '',
+      x: i / 4
+    }));
+  }
+
+  function emptyChart(message) {
+    const box = chartLayout();
+    panel(M, 205 * U, CW, H - 360 * U);
+    text(message, W / 2, 205 * U + (H - 360 * U) / 2, 22,
+      COLOR.text3, 400, 'center', 'middle');
+  }
+
+  function drawLineChart(points, local, options) {
+    if (!points || points.length < 2) {
+      emptyChart(options.empty);
+      return;
+    }
+    panel(M, 205 * U, CW, H - 360 * U);
+    const maxValue = Math.max(...points.map((p) => Number(p[1]) || 0), 1) * 1.12;
+    const chart = chartLayout(maxValue, options.format);
+    const peakIndex = points.reduce((best, p, i) =>
+      Number(p[1]) > Number(points[best][1]) ? i : best, 0);
+    const reveal = easeInOut((local - .08) / .64);
+    const visible = Math.max(2, Math.ceil((points.length - 1) * reveal) + 1);
+    const plotBottom = chart.y + chart.h;
+    const xAt = (i) => chart.x + chart.w * i / Math.max(1, points.length - 1);
+    const yAt = (v) => plotBottom - chart.h * clamp(v / maxValue, 0, 1);
+
+    ctx.save();
+    setFont(13, 400);
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i <= 4; i += 1) {
+      const value = maxValue * (1 - i / 4);
+      const y = chart.y + chart.h * i / 4;
+      ctx.strokeStyle = hexAlpha(COLOR.border, .62);
+      ctx.lineWidth = U;
+      ctx.beginPath();
+      ctx.moveTo(chart.x, y);
+      ctx.lineTo(chart.x + chart.w, y);
+      ctx.stroke();
+      text(options.format(value), chart.x - 14 * U, y, 13, COLOR.text3,
+        400, 'right', 'middle', true);
+    }
+    const ticks = timeTicks(points);
+    ticks.forEach((tick) => {
+      text(tick.label, chart.x + chart.w * tick.x, plotBottom + 28 * U,
+        13, COLOR.text3, 400, tick.x === 0 ? 'left' : tick.x === 1 ? 'right' : 'center');
+    });
+
+    const lineColor = options.color;
+    if (visible > 1) {
+      const fill = ctx.createLinearGradient(0, chart.y, 0, plotBottom);
+      fill.addColorStop(0, hexAlpha(options.fill || lineColor, .30));
+      fill.addColorStop(1, hexAlpha(options.fill || lineColor, .015));
+      ctx.beginPath();
+      ctx.moveTo(xAt(0), plotBottom);
+      for (let i = 0; i < visible; i += 1) ctx.lineTo(xAt(i), yAt(points[i][1]));
+      ctx.lineTo(xAt(visible - 1), plotBottom);
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+
+      ctx.beginPath();
+      for (let i = 0; i < visible; i += 1) {
+        const x = xAt(i), y = yAt(points[i][1]);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = lineColor;
+      ctx.lineWidth = 3.2 * U;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+
+    if (peakIndex < visible) {
+      const px = xAt(peakIndex), py = yAt(points[peakIndex][1]);
+      ctx.beginPath();
+      ctx.arc(px, py, 7 * U, 0, Math.PI * 2);
+      ctx.fillStyle = COLOR.bg;
+      ctx.fill();
+      ctx.strokeStyle = COLOR.red;
+      ctx.lineWidth = 3 * U;
+      ctx.stroke();
+      const label = `峰值 ${options.format(points[peakIndex][1])}`;
+      const labelW = Math.min(chart.w * .55, ctx.measureText(label).width + 30 * U);
+      const lx = clamp(px - labelW / 2, chart.x, chart.x + chart.w - labelW);
+      const ly = Math.max(chart.y - 2 * U, py - 54 * U);
+      rr(lx, ly, labelW, 36 * U, 9 * U);
+      ctx.fillStyle = COLOR.panel2;
+      ctx.fill();
+      ctx.strokeStyle = hexAlpha(COLOR.red, .55);
+      ctx.stroke();
+      text(label, lx + labelW / 2, ly + 24 * U, 15, COLOR.red, 600,
+        'center', 'alphabetic', true);
+    }
+    ctx.restore();
+  }
+
+  function drawAudience(local) {
+    drawLineChart(summary.aud_series, local, {
+      color: COLOR.blue, fill: COLOR.area_pop, format: fmtInt,
+      empty: '本场没有房间观众采样，不显示曲线'
+    });
+  }
+  function drawRevenue(local) {
+    drawLineChart(summary.rev_series, local, {
+      color: COLOR.gold, fill: COLOR.gold, format: (v) => `¥${fmtInt(v)}`,
+      empty: '本场没有 SC 或金礼物营收，不显示曲线'
+    });
+  }
+
+  function drawDmBars(local) {
+    const bars = Array.isArray(summary.dm_bars) ? summary.dm_bars : [];
+    if (!bars.length) {
+      emptyChart('本场没有弹幕时间分布数据');
+      return;
+    }
+    panel(M, 205 * U, CW, H - 360 * U);
+    const maxValue = Math.max(...bars.map((v) => Number(v) || 0), 1);
+    const chart = chartLayout(maxValue, fmtInt);
+    const peak = bars.reduce((best, v, i) => Number(v) > Number(bars[best]) ? i : best, 0);
+    const bottom = chart.y + chart.h;
+    const slot = chart.w / bars.length;
+    const barW = Math.max(2 * U, slot * .62);
+    const p = easeOut((local - .06) / .62);
+    for (let i = 0; i <= 4; i += 1) {
+      const y = chart.y + chart.h * i / 4;
+      ctx.strokeStyle = hexAlpha(COLOR.border, .62);
+      ctx.beginPath();
+      ctx.moveTo(chart.x, y);
+      ctx.lineTo(chart.x + chart.w, y);
+      ctx.stroke();
+      text(fmtInt(maxValue * (1 - i / 4)), chart.x - 14 * U, y, 13,
+        COLOR.text3, 400, 'right', 'middle', true);
+    }
+    bars.forEach((value, i) => {
+      const delay = bars.length > 1 ? i / bars.length * .28 : 0;
+      const grow = easeOut(clamp((p - delay) / Math.max(.12, 1 - delay)));
+      const h = chart.h * (Number(value) || 0) / maxValue * grow;
+      const x = chart.x + slot * i + (slot - barW) / 2;
+      const y = bottom - h;
+      ctx.fillStyle = i === peak ? COLOR.red : COLOR.blue;
+      ctx.globalAlpha = i === peak ? 1 : .72;
+      rr(x, y, barW, h, Math.min(5 * U, barW / 2));
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    });
+    if (p > .82) {
+      const label = `峰值 ${fmtInt(bars[peak])} 条/分`;
+      const px = chart.x + slot * (peak + .5);
+      text(label, clamp(px, chart.x + 90 * U, chart.x + chart.w - 90 * U),
+        chart.y - 16 * U, 16, COLOR.red, 600, 'center', 'alphabetic', true);
+    }
+    if (summary.start_ts) {
+      const start = new Date(Number(summary.start_ts) * 1000);
+      const end = new Date((Number(summary.end_ts) || Number(summary.start_ts)) * 1000);
+      text(start.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }),
+        chart.x, bottom + 28 * U, 13, COLOR.text3);
+      text(end.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }),
+        chart.x + chart.w, bottom + 28 * U, 13, COLOR.text3, 400, 'right');
+    }
+  }
+
+  function rankRows(rank) {
+    if (rank === 'top_texts') {
+      return (summary.top_texts || []).slice(0, 10).map((item) => ({
+        title: Array.isArray(item) ? item[0] : item.text,
+        value: Array.isArray(item) ? item[1] : item.count,
+        display: `${fmtInt(Array.isArray(item) ? item[1] : item.count)} 条`
+      }));
+    }
+    if (rank === 'top_sc') {
+      return (summary.top_sc || []).slice(0, 5).map((item) => ({
+        title: item.uname || '匿名观众', value: item.amount || 0,
+        display: fmtMoney(item.amount)
+      }));
+    }
+    return (summary.medal_levels || []).slice(0, 6).map((item) => ({
+      title: item.label, value: item.messages || 0,
+      display: `${fmtInt(item.messages)} 条 / ${fmtInt(item.users)} 人`
+    }));
+  }
+
+  function drawRank(scene, local) {
+    const rows = rankRows(scene.rank);
+    if (!rows.length) {
+      emptyChart('本场暂无榜单数据');
+      return;
+    }
+    const top = 215 * U;
+    const bottom = H - 110 * U;
+    const rowGap = 10 * U;
+    const available = bottom - top;
+    const perRow = (available - rowGap * (rows.length - 1)) / rows.length;
+    const minRow = PORTRAIT ? 84 : 46;
+    const rowH = Math.min(220 * U, Math.max(minRow * U, perRow));
+    const totalH = rows.length * rowH + rowGap * (rows.length - 1);
+    const startY = top + Math.max(0, (available - totalH) / 2);
+    const maxValue = Math.max(...rows.map((r) => Number(r.value) || 0), 1);
+    rows.forEach((row, i) => {
+      const enter = easeOut(clamp((local - .06 - i * .045) / .24));
+      const y = startY + i * (rowH + rowGap) + (1 - enter) * 20 * U;
+      ctx.save();
+      ctx.globalAlpha = enter;
+      panel(M, y, CW, rowH, i === 0 ? COLOR.panel2 : COLOR.panel, 14 * U);
+      text(String(i + 1).padStart(2, '0'), M + 24 * U, y + rowH / 2,
+        20, i < 3 ? COLOR.primary : COLOR.text3, 700, 'left', 'middle', true);
+      const titleX = M + 82 * U;
+      const valueW = PORTRAIT ? 190 * U : 240 * U;
+      fitText(row.title || '—', titleX, y + rowH * .40, CW - 130 * U - valueW,
+        PORTRAIT ? 23 : 21, COLOR.text, 600, 14);
+      const barX = titleX, barY = y + rowH * .70;
+      const barW = CW - 130 * U - valueW;
+      ctx.fillStyle = COLOR.panel2;
+      rr(barX, barY, barW, Math.max(4, 7 * U), 4 * U);
+      ctx.fill();
+      ctx.fillStyle = scene.rank === 'top_sc' ? COLOR.gold : COLOR.primary;
+      rr(barX, barY, barW * (Number(row.value) || 0) / maxValue * enter,
+        Math.max(4, 7 * U), 4 * U);
+      ctx.fill();
+      fitText(row.display, M + CW - 24 * U, y + rowH / 2, valueW,
+        20, scene.rank === 'top_sc' ? COLOR.gold : COLOR.text2,
+        600, 13, 'right', true);
+      ctx.restore();
+    });
+  }
+
+  function drawFrame(index) {
+    frame = clamp(Math.floor(Number(index) || 0), 0, LAST);
+    const t = frame / FPS;
+    drawBackground();
+    let sceneIndex = scenes.findIndex((sc) => t >= sc.start && t < sc.start + sc.duration);
+    if (sceneIndex < 0) sceneIndex = scenes.length - 1;
+    const scene = scenes[sceneIndex];
+    const local = clamp((t - scene.start) / Math.max(.001, scene.duration));
+    drawChrome(scene, sceneIndex, local);
+    ctx.save();
+    if (scene.id === 'summary') drawSummary(local);
+    else if (scene.id === 'cards') drawCards(local);
+    else if (scene.id === 'aud') drawAudience(local);
+    else if (scene.id === 'revenue') drawRevenue(local);
+    else if (scene.id === 'dm') drawDmBars(local);
+    else if (scene.id.startsWith('rank:')) drawRank(scene, local);
+    else {
+      text('未选择展示内容', W / 2, H * .48, 24, COLOR.text3, 400, 'center');
+    }
+    ctx.restore();
+    seek.value = String(frame);
+    timecode.textContent = `${fmtClock(t)} / ${fmtClock(DURATION)}`;
+    canvas.dataset.frame = String(frame);
+  }
+
+  function tick(clock) {
+    if (!playing) return;
+    if (!lastClock) lastClock = clock;
+    const elapsed = Math.max(0, (clock - lastClock) / 1000);
+    // 普通浏览时从后台回来不要一次跳完；录制必须跟随真实时长，否则视频会变短
+    const delta = recording ? Math.min(DURATION, elapsed) : Math.min(.25, elapsed);
+    lastClock = clock;
+    let next = frame + Math.max(1, Math.round(delta * FPS));
+    if (next >= LAST) {
+      next = LAST;
+      drawFrame(next);
+      pause();
+      if (recording) finishRecording(false);
+      return;
+    }
+    drawFrame(next);
+  }
+  function play() {
+    if (!ready) return;
+    if (frame >= LAST) drawFrame(0);
+    playing = true;
+    lastClock = 0;
+    playButton.textContent = '暂停';
+    clearInterval(timerId);
+    timerId = setInterval(() => tick(performance.now()), 1000 / FPS);
+  }
+  function pause() {
+    playing = false;
+    playButton.textContent = '播放';
+    clearInterval(timerId);
+  }
+  function togglePlay() { playing ? pause() : play(); }
+  function restart() { pause(); drawFrame(0); play(); }
+  function seekFrame(value) {
+    pause();
+    drawFrame(Number(value));
+  }
+
+  function reportBaseName(ext) {
+    const clean = (v) => String(v || '').replace(/[\\/:*?"<>|]/g, '_').trim() || '战报';
+    const stamp = String(summary.live_start || '').slice(11, 16).replace(':', '') ||
+      (summary.start_ts ? new Date(Number(summary.start_ts) * 1000)
+        .toTimeString().slice(0, 5).replace(':', '') : '');
+    return `动态战报_${clean(summary.anchor || summary.vup)}_${clean(summary.date)}` +
+      `${stamp ? `_${stamp}` : ''}.${ext}`;
+  }
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+  function savePng() {
+    drawFrame(frame);
+    canvas.toBlob((blob) => {
+      if (!blob) { statusEl.textContent = 'PNG 导出失败，请重试'; statusEl.className = 'status error'; return; }
+      downloadBlob(blob, reportBaseName('png'));
+      statusEl.textContent = `已导出第 ${frame + 1} 帧`;
+      statusEl.className = 'status';
+    }, 'image/png');
+  }
+  function saveHtml() {
+    downloadBlob(new Blob([sourceHtml], { type: 'text/html;charset=utf-8' }),
+      reportBaseName('html'));
+    statusEl.textContent = 'HTML 已导出，可离线打开并继续播放';
+    statusEl.className = 'status';
+  }
+
+  function pickMime() {
+    if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
+    const candidates = [
+      'video/mp4;codecs=avc1.42E01E', 'video/mp4',
+      'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'
+    ];
+    return candidates.find((mime) => MediaRecorder.isTypeSupported(mime)) || '';
+  }
+  function setRecordingUI(active) {
+    recording = active;
+    recordButton.textContent = active ? '取消录制' : '录制视频';
+    [playButton, restartButton, lastButton, seek, pngButton, htmlButton].forEach((el) => {
+      el.disabled = active;
+    });
+  }
+  function stopCaptureTracks(stream = canvas._captureStream) {
+    try {
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+    } catch (_) { /* 浏览器不支持时无需清理 */ }
+  }
+  function finishRecording(cancelled) {
+    if (!recorder) return;
+    recordCancelled = cancelled;
+    recordCompleted = !cancelled;
+    if (cancelled) pause();
+    if (recorder.state !== 'inactive') recorder.stop();
+  }
+  function startRecording() {
+    if (recording) {
+      finishRecording(true);
+      return;
+    }
+    if (!canvas.captureStream || !window.MediaRecorder) {
+      statusEl.textContent = '当前浏览器不支持直接录制视频，请使用下载 HTML 或 PNG；也可用 Edge / Chrome 打开';
+      statusEl.className = 'status error';
+      return;
+    }
+    const mime = pickMime();
+    if (!mime) {
+      statusEl.textContent = '没有可用的视频编码器，请改用 HTML 或 PNG';
+      statusEl.className = 'status error';
+      return;
+    }
+    try {
+      pause();
+      drawFrame(0);
+      const stream = canvas.captureStream(FPS);
+      canvas._captureStream = stream;
+      const seq = ++recordSeq;
+      const chunks = [];
+      recordChunks = chunks;
+      recordCancelled = false;
+      recordFailed = false;
+      recordCompleted = false;
+      recorder = new MediaRecorder(stream, {
+        mimeType: mime,
+        videoBitsPerSecond: PORTRAIT ? 8_000_000 : 10_000_000
+      });
+      recorder.ondataavailable = (e) => {
+        if (seq === recordSeq && e.data && e.data.size) chunks.push(e.data);
+      };
+      recorder.onerror = () => {
+        if (seq !== recordSeq) return;
+        pause();
+        recordFailed = true;
+        statusEl.textContent = '视频录制失败，请改用 HTML 或 PNG';
+        statusEl.className = 'status error';
+        setRecordingUI(false);
+        stopCaptureTracks(stream);
+        try { if (recorder.state !== 'inactive') recorder.stop(); } catch (_) {}
+      };
+      recorder.onstop = () => {
+        if (seq !== recordSeq) return;
+        const type = recorder.mimeType || mime;
+        const ext = type.includes('mp4') ? 'mp4' : 'webm';
+        const blob = new Blob(chunks, { type });
+        setRecordingUI(false);
+        stopCaptureTracks(stream);
+        recorder = null;
+        if (recordFailed) return;
+        if (recordCompleted && blob.size > 0) {
+          downloadBlob(blob, reportBaseName(ext));
+          statusEl.textContent = `视频已导出（${ext.toUpperCase()}），时长 ${fmtClock(DURATION)}`;
+          statusEl.className = 'status';
+        } else if (recordCancelled) {
+          statusEl.textContent = '已取消视频录制';
+          statusEl.className = 'status';
+        } else if (recordCompleted) {
+          statusEl.textContent = '没有录到画面，请重试或改用 HTML';
+          statusEl.className = 'status error';
+        } else {
+          statusEl.textContent = '录制已中断，未导出不完整视频';
+          statusEl.className = 'status error';
+        }
+      };
+      setRecordingUI(true);
+      recorder.start(250);
+      play();
+      statusEl.textContent = '正在完整播放并录制，请保持本页可见；再次点击「取消录制」可停止';
+      statusEl.className = 'status';
+    } catch (err) {
+      recorder = null;
+      setRecordingUI(false);
+      stopCaptureTracks();
+      statusEl.textContent = `无法开始录制：${err.message || err}`;
+      statusEl.className = 'status error';
+    }
+  }
+
+  const recordButton = document.getElementById('recordVideo');
+  const pngButton = document.getElementById('savePng');
+  const htmlButton = document.getElementById('saveHtml');
+  playButton.addEventListener('click', togglePlay);
+  restartButton.addEventListener('click', restart);
+  lastButton.addEventListener('click', () => seekFrame(LAST));
+  seek.addEventListener('input', (e) => seekFrame(e.target.value));
+  pngButton.addEventListener('click', savePng);
+  htmlButton.addEventListener('click', saveHtml);
+  recordButton.addEventListener('click', startRecording);
+  document.addEventListener('keydown', (e) => {
+    if (/INPUT|TEXTAREA|SELECT|BUTTON/.test(e.target.tagName)) return;
+    if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+    else if (e.key.toLowerCase() === 'r') { e.preventDefault(); restart(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      seekFrame(frame + (e.key === 'ArrowLeft' ? -1 : 1));
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    pause();
+    if (recording) {
+      recordCancelled = true;
+      try { if (recorder && recorder.state !== 'inactive') recorder.stop(); } catch (_) {}
+    }
+    stopCaptureTracks();
+  });
+  window.addEventListener('message', (event) => {
+    if (event.source !== window.parent) return;
+    const action = event.data && event.data.lddReport;
+    if (action === 'pause') pause();
+    else if (action === 'play') play();
+    else if (action === 'status') {
+      window.parent.postMessage({ lddReportState: 'status', frame, ready }, '*');
+    } else if (action === 'cancelRecording') {
+      if (recording) finishRecording(true);
+      else pause();
+    }
+  });
+
+  function loadCover() {
+    const src = summary.cover_data;
+    if (!src) return Promise.resolve();
+    return new Promise((resolve) => {
+      const image = new Image();
+      image.onload = () => { coverImage = image; resolve(); };
+      image.onerror = () => resolve();
+      image.src = src;
+    });
+  }
+
+  buildScenes();
+  const initialParam = params.get('frame');
+  const timeParam = params.get('t');
+  let initial = 0;
+  if (initialParam !== null && /^\d+$/.test(initialParam)) {
+    initial = Math.min(LAST, Number(initialParam));
+  } else if (timeParam !== null && Number.isFinite(Number(timeParam)) && Number(timeParam) >= 0) {
+    initial = Math.min(LAST, Math.round(Number(timeParam) * FPS));
+  } else if (reducedMotion && params.get('motion') !== 'full') {
+    initial = LAST;
+  }
+
+  window.LDDReport = {
+    ready: false,
+    readyPromise: null,
+    frames: FRAMES,
+    fps: FPS,
+    duration: DURATION,
+    width: W,
+    height: H,
+    get frame() { return frame; },
+    scenes() {
+      return scenes.map((sc) => ({ id: sc.id, rank: sc.rank || '',
+        start: sc.start, duration: sc.duration }));
+    },
+    activeScene() {
+      const t = frame / FPS;
+      return scenes.find((sc) => t >= sc.start && t < sc.start + sc.duration) || scenes[scenes.length - 1];
+    },
+    renderFrame(value) { pause(); drawFrame(value); return frame; },
+    play,
+    pause,
+    toDataURL() { drawFrame(frame); return canvas.toDataURL('image/png'); },
+    getHTML() { return sourceHtml; },
+    cancelRecording() { if (recording) finishRecording(true); else pause(); }
+  };
+
+  window.LDDReport.readyPromise = Promise.all([
+    document.fonts ? document.fonts.ready : Promise.resolve(),
+    loadCover()
+  ]).then(() => {
+    ready = true;
+    window.LDDReport.ready = true;
+    loading.hidden = true;
+    drawFrame(initial);
+    window.parent.postMessage({
+      lddReportState: 'ready', frames: FRAMES, width: W, height: H
+    }, '*');
+    const recordMode = params.get('record') === '1';
+    document.body.classList.toggle('record', recordMode);
+    if (params.get('autoplay') === '1' ||
+        (!recordMode && initialParam === null && timeParam === null &&
+         !(reducedMotion && params.get('motion') !== 'full'))) {
+      play();
+    }
+    return true;
+  }).catch((err) => {
+    loading.textContent = `战报加载失败：${err.message || err}`;
+    throw err;
+  });
+})();
+</script>
+</body>
+</html>

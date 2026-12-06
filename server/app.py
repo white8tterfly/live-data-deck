@@ -18,8 +18,10 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -29,6 +31,8 @@ from fastapi.staticfiles import StaticFiles
 
 from recorder import __version__ as app_version
 from recorder import analysis as analysis_mod
+from recorder import animated_report as animated_mod
+from recorder import animated_video as animated_video_mod
 from recorder import autostart as autostart_mod
 from recorder import dedup as dedup_mod
 from recorder import highlights as highlights_mod
@@ -816,8 +820,8 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
             _do_dedup, body.path, body.kind, body.window_sec, True)
 
     # 单场直播战报
-    def _theme_payload():
-        store = mgr().theme_store
+    def _theme_payload(store=None):
+        store = store or mgr().theme_store
         return {
             "theme": store.theme.public_dict(),
             "defaults": ReportTheme().public_dict(),
@@ -872,6 +876,37 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
         return Response(content=png, media_type="image/png",
                         headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/animated-report-theme")
+    async def get_animated_report_theme():
+        """读取动态战报独立主题；meta 与静态战报共用同一套选项定义。"""
+        return _theme_payload(mgr().animated_theme_store)
+
+    @app.put("/api/animated-report-theme")
+    async def put_animated_report_theme(body: dict):
+        """更新动态战报主题，不触碰静态 report_theme.json。"""
+        try:
+            th = mgr().animated_theme_store.update(body)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        return {"theme": th.public_dict()}
+
+    @app.delete("/api/animated-report-theme")
+    async def reset_animated_report_theme():
+        """恢复动态战报默认主题，静态主题保持不变。"""
+        th = mgr().animated_theme_store.reset()
+        return {"theme": th.public_dict()}
+
+    @app.post("/api/animated-report-theme/preview")
+    async def preview_animated_report_theme(body: dict):
+        """用未保存的动态主题生成可播放样例 HTML，不访问真实录制文件。"""
+        try:
+            th = coerce_theme(body, mgr().animated_theme_store.theme)
+            html = await asyncio.to_thread(animated_mod.render_demo_html, th)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        return Response(content=html, media_type="text/html; charset=utf-8",
+                        headers={"Cache-Control": "no-store"})
+
     @app.get("/api/danmaku-style")
     async def get_danmaku_style():
         """读取弹幕样式及可选项 meta。"""
@@ -924,6 +959,213 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
         png = await asyncio.to_thread(gen)
         return Response(content=png, media_type="image/png",
                         headers={"Cache-Control": "no-store"})
+
+    # 新标签页不能依赖 blob: URL（noopener / 浏览器进程隔离可能得到 about:blank）。
+    # HTML 只在内存保留 10 分钟，令牌用 secrets 生成；不写临时文件、不落到日志。
+    animated_tab_cache: dict[str, tuple[bytes, float]] = {}
+    ANIMATED_TAB_TTL_SEC = 600
+
+    def _remember_animated_html(html: bytes) -> str:
+        """清理过期预览并保存当前 HTML，返回新标签页相对地址。"""
+        import secrets
+        import time
+
+        now = time.time()
+        for key, (_, created) in list(animated_tab_cache.items()):
+            if now - created > ANIMATED_TAB_TTL_SEC:
+                animated_tab_cache.pop(key, None)
+        # 每场完整数据可能有几百 KB；内存预览最多保留 20 份，超出淘汰最旧记录
+        if len(animated_tab_cache) >= 20:
+            oldest = min(animated_tab_cache, key=lambda k: animated_tab_cache[k][1])
+            animated_tab_cache.pop(oldest, None)
+        token = secrets.token_urlsafe(24)
+        animated_tab_cache[token] = (html, now)
+        return f"/animated-report-view.html?token={token}"
+
+    @app.post("/api/report/animated")
+    async def report_animated(body: ReportIn, with_meta: bool = False):
+        """生成真实场次的单文件动态战报 HTML，使用独立动态主题。
+
+        with_meta=1 时同时返回标题所需的少量场次信息，避免前端再请求一次摘要、
+        重复解析同一个大文件。默认仍直接返回 HTML，供下载与新标签打开。
+        """
+        def gen() -> tuple[bytes, dict]:
+            src = _safe_file(body.kind, body.path)
+            summary = report_mod.summarize_file(src)
+            report_mod.enrich_online(
+                summary, mgr().settings_store.settings.effective_sessdata())
+            html = animated_mod.render_html(
+                summary, theme=mgr().animated_theme_store.theme)
+            meta = {key: summary.get(key) for key in (
+                "anchor", "vup", "date", "live_start", "start_ts")}
+            return html, meta
+
+        try:
+            html, meta = await asyncio.to_thread(gen)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if with_meta:
+            return {"html": html.decode("utf-8"), "meta": meta,
+                    "tab_url": _remember_animated_html(html)}
+        return Response(content=html, media_type="text/html; charset=utf-8",
+                        headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/report/animated/tab")
+    async def create_animated_tab(body: ReportIn):
+        """为真实场次生成一次性新标签页令牌，HTML 在内存中短期保存。"""
+        import secrets
+        import time
+
+        def gen() -> bytes:
+            src = _safe_file(body.kind, body.path)
+            summary = report_mod.summarize_file(src)
+            report_mod.enrich_online(
+                summary, mgr().settings_store.settings.effective_sessdata())
+            return animated_mod.render_html(
+                summary, theme=mgr().animated_theme_store.theme)
+
+        try:
+            html = await asyncio.to_thread(gen)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        return {"url": _remember_animated_html(html)}
+
+    @app.get("/api/animated-video/status")
+    async def animated_video_status():
+        """探测自动 / 手动 MP4 出片所需的 ffmpeg 与系统浏览器。"""
+        return await asyncio.to_thread(animated_video_mod.video_status)
+
+    # 手动 MP4 任务只保存在内存：服务重启后不恢复，关闭弹窗也不取消。
+    animated_mp4_jobs: dict[str, dict] = {}
+    animated_mp4_lock = threading.Lock()
+
+    @app.post("/api/report/animated/mp4")
+    async def report_animated_mp4(body: ReportIn):
+        """为任意合法历史场次创建 MP4 出片任务；同一场次运行中复用任务。"""
+        src = _safe_file(body.kind, body.path)
+        key = str(src.resolve())
+        with animated_mp4_lock:
+            # queued 与 running 都视为占用中，避免汇总大文件期间重复提交。
+            for job in animated_mp4_jobs.values():
+                if job.get("key") == key and job.get("status") in ("queued", "running"):
+                    return {"job_id": job["id"], "status": job["status"],
+                            "progress": job.get("progress", 0),
+                            "total": job.get("total", 0), "reused": True}
+            job_id = uuid.uuid4().hex
+            job = {"id": job_id, "key": key, "status": "queued",
+                   "progress": 0, "total": 0, "error": "", "result": None,
+                   "created": time.time()}
+            animated_mp4_jobs[job_id] = job
+            # 最多保留最近 30 个完成任务，避免长期运行时无限增长
+            finished = [j for j in animated_mp4_jobs.values()
+                        if j["status"] in ("done", "error")]
+            for old in sorted(finished, key=lambda j: j["created"])[:-30]:
+                animated_mp4_jobs.pop(old["id"], None)
+
+        def work() -> None:
+            import tempfile
+
+            html_path: Path | None = None
+            try:
+                job["status"] = "running"
+                summary = report_mod.summarize_file(src)
+                report_mod.enrich_online(
+                    summary, mgr().settings_store.settings.effective_sessdata())
+                html = animated_mod.render_html(
+                    summary, mgr().animated_theme_store.theme)
+                fd, name = tempfile.mkstemp(prefix="ldd-manual-arp-", suffix=".html")
+                html_path = Path(name)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(html)
+                out_dir = mgr().settings.animated_report_path()
+                safe_stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", src.parent.name)
+                safe_stem = safe_stem.strip(" ._") or "report"
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                out = out_dir / (
+                    f"animated_{safe_stem}_{src.stem}_{stamp}_"
+                    f"{uuid.uuid4().hex[:6]}.mp4")
+                n = 2
+                while out.exists():
+                    out = out_dir / (
+                        f"animated_{safe_stem}_{src.stem}_{stamp}_"
+                        f"{uuid.uuid4().hex[:6]}_{n}.mp4")
+                    n += 1
+
+                def progress(done: int, total: int) -> None:
+                    job["progress"] = done
+                    job["total"] = total
+
+                result = animated_video_mod.render_mp4(
+                    html_path, out, progress=progress)
+                job["result"] = result
+                job["status"] = "done"
+                job["progress"] = result["frames"]
+                job["total"] = result["frames"]
+            except Exception as exc:
+                job["status"] = "error"
+                job["error"] = str(exc)[:600]
+            finally:
+                if html_path is not None:
+                    try:
+                        html_path.unlink()
+                    except OSError:
+                        pass
+
+        # 独立线程而不是请求事件循环里的 create_task：请求结束或测试客户端
+        # 关闭事件循环都不能连带取消出片；服务退出时未完成任务不做恢复。
+        threading.Thread(target=work, name=f"animated-mp4-{job_id[:8]}",
+                         daemon=True).start()
+        return {"job_id": job_id, "status": "queued", "progress": 0,
+                "total": 0, "reused": False}
+
+    @app.get("/api/report/animated/mp4-job")
+    async def latest_animated_mp4_job(path: str, kind: str = "records"):
+        """按录制文件查找最近任务，供关闭后重新打开弹窗恢复状态。"""
+        src = _safe_file(kind, path)
+        key = str(src.resolve())
+        matches = [job for job in animated_mp4_jobs.values() if job.get("key") == key]
+        if not matches:
+            # 首次打开是常态，返回空状态而不是让浏览器记录一条 404 资源错误。
+            return {"status": "none"}
+        job = max(matches, key=lambda item: item["created"])
+        return {job_key: job.get(job_key) for job_key in (
+            "id", "status", "progress", "total", "error", "result")}
+
+    @app.get("/api/report/animated/mp4/{job_id}")
+    async def get_report_animated_mp4(job_id: str):
+        """查询手动出片进度；只返回当前任务自己的结果和错误。"""
+        job = animated_mp4_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="出片任务不存在或已过期")
+        return {key: job.get(key) for key in (
+            "id", "status", "progress", "total", "error", "result")}
+
+    @app.get("/animated-report-view.html")
+    async def view_animated_tab(token: str):
+        """新标签页播放器；令牌过期或不存在时给出可读提示。"""
+        import time
+
+        item = animated_tab_cache.get(token)
+        if item is None or time.time() - item[1] > ANIMATED_TAB_TTL_SEC:
+            raise HTTPException(status_code=404,
+                                detail="动态战报页面已过期，请回到录制文件重新打开")
+        return Response(content=item[0], media_type="text/html; charset=utf-8",
+                        headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/report/animated/open-folder")
+    async def open_animated_report_folder():
+        """打开动态战报目录；路径只从服务端设置派生。"""
+        target = mgr().settings.animated_report_path().resolve()
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise HTTPException(status_code=500, detail=f"动态战报目录无法创建：{e}")
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                None, _reveal_in_os, target)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise HTTPException(status_code=500, detail=f"无法打开文件管理器：{e}")
+        return {"ok": True, "path": str(target)}
 
     @app.post("/api/report/open-folder")
     async def open_report_folder():

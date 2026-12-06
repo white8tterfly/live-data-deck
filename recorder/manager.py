@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import locale
+import os
 import re
 import subprocess
 import time
+import uuid
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 
 import httpx
 
@@ -73,6 +76,8 @@ class RecorderManager:
         self.settings_store = SettingsStore()
         self.target_store = TargetStore()
         self.theme_store = ThemeStore()
+        from . import theme as theme_mod
+        self.animated_theme_store = ThemeStore(theme_mod.ANIMATED_THEME_FILE)
         self.settings: Settings = self.settings_store.settings
         self.tasks: dict[int, asyncio.Task] = {}
         self.runtimes: dict[int, RoomRuntime] = {}
@@ -291,11 +296,23 @@ class RecorderManager:
         由录制协程的消息处理同步调用，这里只做一次轻量判断与建任务，
         真正的读文件 / 渲染放线程池，避免卡住 WS 收尾。
         """
-        if not self.settings.auto_report:
+        if not (self.settings.auto_report or self.settings.auto_animated_report
+                or self.settings.auto_animated_mp4):
             return
-        task = asyncio.create_task(self._generate_auto_report(rt, fname))
-        self._bg_reports.add(task)
-        task.add_done_callback(self._bg_reports.discard)
+        if self.settings.auto_report:
+            task = asyncio.create_task(self._generate_auto_report(rt, fname))
+            self._bg_reports.add(task)
+            task.add_done_callback(self._bg_reports.discard)
+        if self.settings.auto_animated_report:
+            kwargs = {"include_mp4": True} if self.settings.auto_animated_mp4 else {}
+            task = asyncio.create_task(
+                self._generate_auto_animated_report(rt, fname, **kwargs))
+            self._bg_reports.add(task)
+            task.add_done_callback(self._bg_reports.discard)
+        elif self.settings.auto_animated_mp4:
+            task = asyncio.create_task(self._generate_auto_animated_mp4(rt, fname))
+            self._bg_reports.add(task)
+            task.add_done_callback(self._bg_reports.discard)
 
     async def _generate_auto_report(self, rt: RoomRuntime, fname: str) -> None:
         """把本场录制文件渲染成 PNG 存到战报目录；任何失败只写日志不抛。"""
@@ -339,12 +356,149 @@ class RecorderManager:
         self.bus.log("info", f"[{rt.vup}] 战报已自动生成：{out}", rt.room_id)
         await self._run_report_hook(rt, out)
 
-    async def _run_report_hook(self, rt: RoomRuntime, png) -> None:
-        """自动战报落盘后执行用户配置的命令；空命令跳过，失败只记日志。"""
-        template = self.settings.report_hook_cmd.strip()
-        if not template:
+    async def _generate_auto_animated_report(self, rt: RoomRuntime, fname: str,
+                                            *, include_mp4: bool = False) -> None:
+        """下播后生成动态 HTML；可选复用同一输入继续出 MP4，失败彼此隔离。"""
+        src = self.settings.records_dir / rt.vup / fname
+        await asyncio.sleep(AUTO_REPORT_SETTLE_SEC)
+        out: Path | None = None
+        try:
+            if src.stat().st_size <= 0:
+                self.bus.log("warning",
+                             f"[{rt.vup}] 动态战报跳过：录制文件不存在或为空（{src}）",
+                             rt.room_id)
+                return
+            out = self._new_animated_output(rt, "html")
+            theme = self.animated_theme_store.theme
+
+            def gen() -> None:
+                from . import animated_report as animated_mod
+                from . import report as report_mod
+
+                summary = report_mod.summarize_file(src)
+                report_mod.enrich_online(summary, self.settings.effective_sessdata())
+                html = animated_mod.render_html(summary, theme)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(html)
+
+            await asyncio.to_thread(gen)
+        except Exception as e:
+            self.bus.log("warning",
+                         f"[{rt.vup}] 动态战报生成失败："
+                         f"{type(e).__name__}: {str(e)[:120]}", rt.room_id)
+            if include_mp4:
+                # HTML 与 MP4 的失败不能互相连坐；MP4 会重新生成临时输入。
+                await self._generate_auto_animated_mp4(rt, fname)
             return
-        cmd = _render_hook_command(template, png.resolve())
+        self.bus.log("info", f"[{rt.vup}] 动态战报已自动生成：{out}", rt.room_id)
+        await self._run_report_hook(rt, out, animated=True)
+        if include_mp4:
+            mp4 = self._new_animated_output(rt, "mp4", stem=out.stem)
+            await self._render_auto_mp4(rt, out, mp4)
+
+    async def _generate_auto_animated_mp4(self, rt: RoomRuntime, fname: str) -> None:
+        """只开 MP4 时生成临时 HTML，出片后清理中间文件。"""
+        src = self.settings.records_dir / rt.vup / fname
+        await asyncio.sleep(AUTO_REPORT_SETTLE_SEC)
+        temp_html: Path | None = None
+        try:
+            if src.stat().st_size <= 0:
+                self.bus.log("warning",
+                             f"[{rt.vup}] 动态 MP4 跳过：录制文件不存在或为空（{src}）",
+                             rt.room_id)
+                return
+            out = self._new_animated_output(rt, "mp4")
+            theme = self.animated_theme_store.theme
+
+            def gen_html() -> Path:
+                import tempfile
+
+                from . import animated_report as animated_mod
+                from . import report as report_mod
+
+                summary = report_mod.summarize_file(src)
+                report_mod.enrich_online(summary, self.settings.effective_sessdata())
+                html = animated_mod.render_html(summary, theme)
+                fd, name = tempfile.mkstemp(prefix="ldd-auto-arp-", suffix=".html")
+                path = Path(name)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(html)
+                return path
+
+            temp_html = await asyncio.to_thread(gen_html)
+            await self._render_auto_mp4(rt, temp_html, out)
+        except Exception as e:
+            self.bus.log("warning",
+                         f"[{rt.vup}] 动态 MP4 生成失败："
+                         f"{type(e).__name__}: {str(e)[:160]}", rt.room_id)
+        finally:
+            if temp_html is not None:
+                try:
+                    temp_html.unlink()
+                except OSError:
+                    pass
+
+    def _new_animated_output(self, rt: RoomRuntime, ext: str,
+                             *, stem: str | None = None) -> Path:
+        """生成不覆盖旧产物的动态战报路径；调用方负责创建目录。"""
+        out_dir = self.settings.animated_report_path()
+        safe_vup = _safe_filename_part(rt.vup) or f"room_{rt.room_id}"
+        base = stem or f"animated_{safe_vup}_{datetime.now():%Y%m%d_%H%M%S}"
+        out = out_dir / f"{base}.{ext}"
+        n = 2
+        # 时间戳 + 短随机串避免多房间同名主播或并发任务同时选中同一路径。
+        suffix = datetime.now().strftime("%H%M%S") + f"_{uuid.uuid4().hex[:6]}"
+        while out.exists():
+            out = out_dir / f"{base}_{suffix}_{n}.{ext}"
+            n += 1
+        return out
+
+    async def _render_auto_mp4(self, rt: RoomRuntime, html: Path, out: Path) -> None:
+        """在线程中执行 MP4 渲染；进度只写日志，异常不抛给录制协程。"""
+        from . import animated_video
+
+        last_log = [0.0]
+
+        def progress(done: int, total: int) -> None:
+            now = time.monotonic()
+            if now - last_log[0] >= 15 or done == total:
+                last_log[0] = now
+                self.bus.log("info",
+                             f"[{rt.vup}] 动态 MP4 渲染中：{done}/{total} 帧",
+                             rt.room_id)
+
+        try:
+            self.bus.log("info", f"[{rt.vup}] 开始自动生成动态 MP4：{out.name}",
+                         rt.room_id)
+            result = await asyncio.to_thread(
+                animated_video.render_mp4, html, out, progress=progress)
+        except Exception as e:
+            self.bus.log("warning",
+                         f"[{rt.vup}] 动态 MP4 生成失败："
+                         f"{type(e).__name__}: {str(e)[:160]}", rt.room_id)
+            return
+        self.bus.log("info",
+                     f"[{rt.vup}] 动态 MP4 已自动生成：{out}"
+                     f"（{result['width']}×{result['height']}，"
+                     f"{result['frames']} 帧）", rt.room_id)
+        await self._run_report_hook(rt, out, kind="mp4")
+
+    async def _run_report_hook(self, rt: RoomRuntime, artifact,
+                               animated: bool = False,
+                               kind: str = "html") -> None:
+        """战报落盘后执行对应命令；{mp4} 仅用于 MP4，{html}/{png} 用于 HTML。"""
+        if kind == "mp4":
+            template = self.settings.animated_mp4_hook_cmd.strip()
+            if not template:
+                return
+            cmd = template.replace("{mp4}", str(artifact.resolve()))
+        else:
+            template = (self.settings.animated_report_hook_cmd if animated
+                        else self.settings.report_hook_cmd).strip()
+            if not template:
+                return
+            path = artifact.resolve()
+            cmd = template.replace("{html}", str(path)).replace("{png}", str(path))
         self.bus.log("info", f"[{rt.vup}] 战报脚本开始执行：{cmd}", rt.room_id)
         try:
             proc = await asyncio.to_thread(

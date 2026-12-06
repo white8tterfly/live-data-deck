@@ -3,6 +3,7 @@
 config/settings.json
 config/targets.json
 config/report_theme.json
+config/animated_report_theme.json
 config/danmaku_style.json
 config/update_state.json
 

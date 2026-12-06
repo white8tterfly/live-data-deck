@@ -148,6 +148,7 @@
       text: '<ol>'
         + '<li>左侧勾选一个或多个录制文件（可<span class="tour-kw">跨主播多选</span>），点<span class="tour-chip">开始分析</span>即出结果。</li>'
         + '<li><span class="tour-chip">后处理去重</span>按窗口秒数清理刷屏重复弹幕，结果另存为 <b>.dedup</b> 文件，<span class="tour-kw">不改动原始数据</span>。</li>'
+        + '<li>点旁边的<span class="tour-chip">关心名单</span>可管理去重时完整保留的用户；名单在弹窗里即时增删。</li>'
         + '</ol>' },
     { view: 'analysis', enter: 'ana', target: '#analysisReport', fallback: '#view-analysis .analysis-side',
       title: '数据分析 · 分析结果',
@@ -166,15 +167,20 @@
         + '<li>点上方的<span class="tour-chip">日志目录路径</span>可在文件管理器里打开日志文件夹。</li>'
         + '</ol>' },
     { view: 'settings', tab: 'base', target: '#settingsTabs .st-tab[data-tab="base"]', fallback: '#settingsTabs',
-      title: '设置 · 基础与策略',
+      title: '设置 · 基本设置',
       text: '<ol>'
-        + '<li>填登录凭证（SESSDATA，可选）、数据保存目录。</li>'
-        + '<li>设全局录制策略：是否录 SC / 礼物、是否过滤纯表情、是否匿名、是否隐私打码等。</li>'
-        + '<li>这里的开关也是<span class="tour-kw">新房间的默认值</span>，可在房间设置里逐间覆盖。</li>'
+        + '<li>填登录凭证（SESSDATA，可选）、数据与日志目录，并设置开机自启动。</li>'
         + '<li>本页顶部入口条还能<span class="tour-kw">随时重新播放</span>本教程。</li>'
         + '</ol>' },
+    { view: 'settings', tab: 'record', target: '#settingsTabs .st-tab[data-tab="record"]', fallback: '#settingsTabs',
+      title: '设置 · 录制设置',
+      text: '<ol>'
+        + '<li>设全局录制策略：是否录 SC / 礼物、是否过滤纯表情、是否匿名、是否隐私打码等。</li>'
+        + '<li>这里的开关也是<span class="tour-kw">新房间的默认值</span>，可在房间设置里逐间覆盖。</li>'
+        + '<li>启动自动录制、轮询间隔与空闲停止也集中在这一页。</li>'
+        + '</ol>' },
     { view: 'settings', tab: 'video', target: '#settingsTabs .st-tab[data-tab="video"]', fallback: '#settingsTabs',
-      title: '设置 · 视频直录',
+      title: '设置 · 视频与切片',
       text: '<ol>'
         + '<li>视频直录是<span class="tour-kw">附加功能、默认关闭</span>。</li>'
         + '<li>打开全局总开关后，勾选了<span class="tour-chip">视频</span>的房间开播才会额外直录直播流。</li>'
@@ -182,7 +188,7 @@
         + '<li>只打算录弹幕的话，这一页<span class="tour-kw">完全不用管</span>。</li>'
         + '</ol>' },
     { view: 'settings', tab: 'ds', target: '#settingsTabs .st-tab[data-tab="ds"]', fallback: '#settingsTabs',
-      title: '设置 · 弹幕样式',
+      title: '设置 · 弹幕与字幕',
       text: '<ol>'
         + '<li>调旁挂 <b>ASS 字幕</b>的外观：字体、字号、滚动速度、透明度以及 SC 卡片样式。</li>'
         + '<li>右侧有<span class="tour-chip">实时预览</span>，改完点本页保存按钮生效。</li>'
@@ -196,15 +202,8 @@
         + '<li>不填也<span class="tour-kw">不影响录制</span>。</li>'
         + '<li>分析<span class="tour-kw">只外发弹幕文本</span>，不会上传视频或 Cookie。</li>'
         + '</ol>' },
-    { view: 'settings', tab: 'cared', target: '#settingsTabs .st-tab[data-tab="cared"]', fallback: '#settingsTabs',
-      title: '设置 · 关心名单',
-      text: '<ol>'
-        + '<li>记录你特别关注的人（如常互动的观众或房管）。</li>'
-        + '<li>加进来之后，后处理去重时这些用户的弹幕会<span class="tour-kw">全部保留</span>，分析时也会单独统计。</li>'
-        + '<li>名单<span class="tour-kw">即时保存</span>，不用点底部的统一保存按钮。</li>'
-        + '</ol>' },
     { view: 'settings', tab: 'theme', target: '#settingsTabs .st-tab[data-tab="theme"]', fallback: '#settingsTabs',
-      title: '设置 · 战报样式',
+      title: '设置 · 战报与报告',
       text: '<ol>'
         + '<li>调 PNG 战报的配色、字体、区块与封面文字。</li>'
         + '<li>可先生成<span class="tour-chip">预览</span>看看效果。</li>'

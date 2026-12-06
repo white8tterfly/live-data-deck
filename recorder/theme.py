@@ -14,6 +14,7 @@ from pathlib import Path
 from .config import CONFIG_DIR, _atomic_write_json
 
 THEME_FILE = CONFIG_DIR / "report_theme.json"
+ANIMATED_THEME_FILE = CONFIG_DIR / "animated_report_theme.json"
 
 # 色板键（12 个实际参与渲染的颜色）
 COLOR_KEYS = (
@@ -189,6 +190,10 @@ class ReportTheme:
     card_rate: bool = True
     card_watched: bool = True
 
+    # 动态战报参数；静态主题保留默认值但不参与 PNG 渲染
+    duration: float = 24.0
+    fps: int = 30
+
     def active_sections(self) -> list[str]:
         """按 sections 顺序取出仍开启的主区块 id。"""
         return [sid for sid in self.sections
@@ -291,6 +296,24 @@ def coerce_theme(patch: dict, base: ReportTheme | None = None) -> ReportTheme:
                 raise ValueError(f"{k} 最长 {limit} 个字符")
             kw[k] = s
 
+    if patch.get("duration") is not None:
+        try:
+            duration = float(patch["duration"])
+        except (TypeError, ValueError):
+            raise ValueError("动态时长必须是数字")
+        if not 8 <= duration <= 120:
+            raise ValueError("动态时长必须在 8–120 秒之间")
+        kw["duration"] = round(duration, 1)
+
+    if patch.get("fps") is not None:
+        try:
+            fps = int(patch["fps"])
+        except (TypeError, ValueError):
+            raise ValueError("动态帧率必须是整数")
+        if fps not in (24, 30):
+            raise ValueError("动态帧率仅支持 24 或 30")
+        kw["fps"] = fps
+
     bool_fields = [
         f"show_{k}" for k in (*SECTION_KEYS, "cover", "footer", *RANK_KEYS)
     ] + [f"card_{k}" for k in CARD_KEYS]
@@ -322,17 +345,18 @@ def coerce_theme(patch: dict, base: ReportTheme | None = None) -> ReportTheme:
 
 
 class ThemeStore:
-    """report_theme.json 的读写入口；配置损坏时回退默认且不阻断服务。"""
+    """战报主题的读写入口；配置损坏时回退默认且不阻断服务。"""
 
-    def __init__(self) -> None:
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path or THEME_FILE
         self.theme = self._load()
 
     def _load(self) -> ReportTheme:
         """读配置并校验；文件缺失或损坏一律返回默认深色主题。"""
-        if not THEME_FILE.exists():
+        if not self.path.exists():
             return ReportTheme()
         try:
-            raw = json.loads(THEME_FILE.read_text(encoding="utf-8"))
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
             return coerce_theme(raw)
         except (json.JSONDecodeError, OSError, ValueError):
             # 配置损坏不应阻断服务/战报生成：回退默认
@@ -340,7 +364,7 @@ class ThemeStore:
 
     def save(self, theme: ReportTheme) -> None:
         """原子落盘并更新内存中的当前主题。"""
-        _atomic_write_json(THEME_FILE, theme.public_dict())
+        _atomic_write_json(self.path, theme.public_dict())
         self.theme = theme
 
     def update(self, patch: dict) -> ReportTheme:

@@ -53,6 +53,8 @@ def isolated_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(config_mod, "ENV_FILE", tmp_path / ".env")
     monkeypatch.setattr(config_mod, "DEFAULT_DATA_DIR", data)
     monkeypatch.setattr(theme_mod, "THEME_FILE", cfg / "report_theme.json")
+    monkeypatch.setattr(theme_mod, "ANIMATED_THEME_FILE",
+                        cfg / "animated_report_theme.json")
     monkeypatch.setattr(ds_mod, "STYLE_FILE", cfg / "danmaku_style.json")
     monkeypatch.setattr(ds_mod, "_STORE", None)
     # 本机真实环境里可能带着凭证（.env / 系统变量），清掉避免用例读到

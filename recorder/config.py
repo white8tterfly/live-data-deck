@@ -49,14 +49,16 @@ _BOOL_FIELDS = ("record_sc", "record_gifts", "filter_pure_emoticon",
                 "record_moderation",
                 "anonymize", "sanitize_text", "auto_start", "autostart",
                 "video_enabled", "llm_auto_analyze", "auto_report",
+                "auto_animated_report", "auto_animated_mp4",
                 "clip_auto_clean", "clip_auto_danmaku")
 _INT_FIELDS = ("offline_poll_sec", "idle_stop_minutes",
                "video_qn", "video_min_free_gb")
 _STR_FIELDS = ("anon_salt", "data_dir", "records_subdir", "weak_subdir",
                "video_subdir", "video_dir", "log_dir", "report_dir",
-               "clip_dir_clean", "clip_dir_danmaku")
+               "animated_report_dir", "clip_dir_clean", "clip_dir_danmaku")
 # 战报后置钩子是命令行原文，不能参与目录名净化
-_HOOK_STR_FIELDS = ("report_hook_cmd",)
+_HOOK_STR_FIELDS = ("report_hook_cmd", "animated_report_hook_cmd",
+                    "animated_mp4_hook_cmd")
 # AI 配置字符串字段单独成组：不参与目录名校验，仅做存取
 _LLM_STR_FIELDS = ("llm_base_url", "llm_api_key", "llm_model", "llm_mode")
 # 标题关键词是自由文本（逗号 / 换行分隔），同样不参与目录名校验
@@ -264,6 +266,12 @@ class Settings:
     report_dir: str = ""
     # 自动战报落盘后执行的自定义命令；{png} 替换为战报绝对路径，空=不执行
     report_hook_cmd: str = ""
+    # 动态战报输出：HTML / MP4 可分别开启，共用目录，后置脚本互不混用
+    auto_animated_report: bool = False
+    auto_animated_mp4: bool = False
+    animated_report_dir: str = ""
+    animated_report_hook_cmd: str = ""
+    animated_mp4_hook_cmd: str = ""
     # 录制开关
     record_sc: bool = True               # SC（醒目留言）事件，默认录
     record_gifts: bool = False           # 礼物事件（默认不录，信息密度低）
@@ -355,6 +363,13 @@ class Settings:
             return Path(custom).expanduser()
         return self.data_path() / "reports"
 
+    def animated_report_path(self) -> Path:
+        """动态战报目录；留空为数据目录 / animated_reports，与静态 PNG 分开。"""
+        custom = self.animated_report_dir.strip()
+        if custom:
+            return Path(custom).expanduser()
+        return self.data_path() / "animated_reports"
+
     def effective_sessdata(self) -> str:
         """环境变量 SESSDATA 优先（兼容 .env / 系统环境变量用法）。"""
         return os.environ.get("SESSDATA", "").strip() or self.sessdata.strip()
@@ -382,6 +397,7 @@ class Settings:
         d["video_dir_effective"] = str(self.video_path())
         d["log_dir_effective"] = str(self.log_path())
         d["report_dir_effective"] = str(self.report_path())
+        d["animated_report_dir_effective"] = str(self.animated_report_path())
         d["clip_clean_dir_effective"] = str(self.clip_clean_root())
         d["clip_danmaku_dir_effective"] = str(self.clip_danmaku_root())
         d["autostart_supported"] = autostart.is_supported()
@@ -501,6 +517,9 @@ class SettingsStore:
             s.log_dir = str(patch["log_dir"]).strip().strip('"').strip()
         if patch.get("report_dir") is not None:
             s.report_dir = str(patch["report_dir"]).strip().strip('"').strip()
+        if patch.get("animated_report_dir") is not None:
+            s.animated_report_dir = (str(patch["animated_report_dir"])
+                                     .strip().strip('"').strip())
         if patch.get("clip_dir_clean") is not None:
             s.clip_dir_clean = str(patch["clip_dir_clean"]).strip().strip('"').strip()
         if patch.get("clip_dir_danmaku") is not None:
@@ -508,6 +527,12 @@ class SettingsStore:
                                   .strip('"').strip())
         if patch.get("report_hook_cmd") is not None:
             s.report_hook_cmd = str(patch["report_hook_cmd"]).strip()
+        if patch.get("animated_report_hook_cmd") is not None:
+            s.animated_report_hook_cmd = str(
+                patch["animated_report_hook_cmd"]).strip()
+        if patch.get("animated_mp4_hook_cmd") is not None:
+            s.animated_mp4_hook_cmd = str(
+                patch["animated_mp4_hook_cmd"]).strip()
         if patch.get("title_include_keywords") is not None:
             s.title_include_keywords = str(
                 patch["title_include_keywords"]).strip()
@@ -550,6 +575,7 @@ class SettingsStore:
                          ("视频保存目录", s.video_path()),
                          ("日志保存目录", s.log_path()),
                          ("战报保存目录", s.report_path()),
+                         ("动态战报保存目录", s.animated_report_path()),
                          ("无弹幕切片目录", s.clip_clean_root()),
                          ("弹幕切片目录", s.clip_danmaku_root())):
             try:
