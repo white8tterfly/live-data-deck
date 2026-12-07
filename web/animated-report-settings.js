@@ -325,6 +325,10 @@ window.addEventListener('message', (event) => {
   if (!event.data || !event.data.lddReportState) return;
   if (event.source === $('#animatedReportFrame').contentWindow) {
     arFrameState = event.data;
+    if (event.data.lddReportState === 'ready') {
+      const ratio = Number(event.data.width) / Math.max(1, Number(event.data.height));
+      $('#animatedReportMask').dataset.orientation = ratio > 1.2 ? 'landscape' : 'portrait';
+    }
   }
 });
 
@@ -359,6 +363,7 @@ function closeAnimatedReport() {
   arPost('cancelRecording');
   arPost('pause');
   $('#animatedReportMask').hidden = true;
+  $('#animatedReportMask').dataset.orientation = '';
   $('#animatedReportFrame').removeAttribute('src');
   revokeArUrl();
   arCur = null;
@@ -391,7 +396,8 @@ async function openAnimatedReport(kind, path) {
   $('#animatedReportLoading').hidden = false;
   $('#animatedReportLoading').textContent = '正在汇总完整场次数据并准备播放器…';
   $('#animatedReportFrame').removeAttribute('src');
-  $('#animatedReportDownload').disabled = true;
+  $('#animatedReportFrame').style.height = '';
+  $('#animatedReportMask').dataset.orientation = '';
   $('#animatedReportOpenTab').disabled = true;
   $('#animatedReportMask').hidden = false;
 
@@ -414,7 +420,6 @@ async function openAnimatedReport(kind, path) {
     arUrl = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
     $('#animatedReportFrame').src = arUrl;
     $('#animatedReportLoading').hidden = true;
-    $('#animatedReportDownload').disabled = false;
     $('#animatedReportOpenTab').disabled = false;
     $('#animatedReportMp4').disabled = false;
     restoreMp4Job(kind, path, seq);
@@ -429,19 +434,6 @@ async function openAnimatedReport(kind, path) {
     $('#animatedReportMp4').disabled = true;
     toast(err.message, 'err');
   }
-}
-
-function arFileName(ext) {
-  const clean = (value) => String(value || '')
-    .replace(/[\\/:*?"<>|]/g, '_').trim() || '战报';
-  const summary = arSummary || {};
-  let stamp = String(summary.live_start || '').slice(11, 16).replace(':', '');
-  if (!/^\d{4}$/.test(stamp) && summary.start_ts) {
-    const date = new Date(Number(summary.start_ts) * 1000);
-    stamp = `${String(date.getHours()).padStart(2, '0')}${String(date.getMinutes()).padStart(2, '0')}`;
-  }
-  return `动态战报_${clean(summary.anchor || summary.vup)}_${clean(summary.date)}` +
-    `${stamp ? `_${stamp}` : ''}.${ext}`;
 }
 
 async function restoreMp4Job(kind, path, seq) {
@@ -552,17 +544,6 @@ $('#animatedMp4OpenDir').addEventListener('click', async () => {
 $('#animatedReportClose').addEventListener('click', closeAnimatedReport);
 $('#animatedReportMask').addEventListener('click', (e) => {
   if (e.target.id === 'animatedReportMask') closeAnimatedReport();
-});
-$('#animatedReportDownload').addEventListener('click', () => {
-  if (!arHtml) return;
-  const url = URL.createObjectURL(new Blob([arHtml], { type: 'text/html;charset=utf-8' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = arFileName('html');
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
 });
 $('#animatedReportOpenTab').addEventListener('click', () => {
   if (!arTabUrl) return;

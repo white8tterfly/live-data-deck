@@ -28,9 +28,9 @@
   button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   [hidden] { display: none !important; }
   .deck {
-    width: min(calc(100vw - 24px), calc((100dvh - 142px) * var(--ar, 9 / 16)));
-    margin: 0 auto; padding: 12px 0;
-    display: flex; flex-direction: column; gap: 9px;
+    width: min(calc(100vw - 20px), calc((100vh - 150px) * var(--ar, 9 / 16)));
+    margin: 0 auto; padding: 10px 0;
+    display: flex; flex-direction: column; gap: 8px;
   }
   .stage {
     position: relative; width: 100%; aspect-ratio: var(--ratio, 9 / 16);
@@ -53,13 +53,14 @@
   }
   .seek { grid-column: 1 / -1; width: 100%; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
   .status { min-height: 18px; margin: -3px 2px 0; color: #8b94a8; font-size: 12px; }
+  .status:empty { display: none; }
   .status.error { color: #ff8da3; }
   body.record { background: #000; }
-  body.record .deck { width: min(100vw, calc(100dvh * var(--ar, 9 / 16))); padding: 0; gap: 0; }
+  body.record .deck { width: min(100vw, calc(100vh * var(--ar, 9 / 16))); padding: 0; gap: 0; }
   body.record .stage { border: 0; border-radius: 0; box-shadow: none; }
   body.record .controls, body.record .status { display: none; }
-  @media (max-width: 720px) {
-    .deck { width: min(calc(100vw - 14px), calc((100dvh - 190px) * var(--ar, 9 / 16))); padding: 7px 0; }
+  @media (max-width: 860px) {
+    .deck { width: min(calc(100vw - 14px), calc((100vh - 180px) * var(--ar, 9 / 16))); padding: 7px 0; }
     .controls { grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 7px 5px; }
     #play { grid-column: 1 / span 2; grid-row: 1; }
     #restart { grid-column: 3 / span 2; grid-row: 1; }
@@ -69,6 +70,18 @@
     #saveHtml { grid-column: 5 / span 4; grid-row: 2; }
     #recordVideo { grid-column: 9 / span 4; grid-row: 2; }
     button { min-width: 0; width: 100%; padding: 0 4px; font-size: 12px; }
+  }
+  @media (max-width: 480px) {
+    body:not(.record) { overflow-y: auto; }
+    .deck { width: min(calc(100vw - 14px), max(180px, calc((100vh - 270px) * var(--ar, 9 / 16)))); }
+    .controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #play { grid-column: 1; grid-row: 1; }
+    #restart { grid-column: 2; grid-row: 1; }
+    #last { grid-column: 1; grid-row: 2; }
+    .timecode { grid-column: 2; grid-row: 2; justify-self: center; font-size: 11px; }
+    #savePng { grid-column: 1; grid-row: 3; }
+    #saveHtml { grid-column: 2; grid-row: 3; }
+    #recordVideo { grid-column: 1 / -1; grid-row: 4; }
   }
   @media (prefers-reduced-motion: reduce) { button { transition: none; } }
 </style>
@@ -238,7 +251,7 @@ __FONT_CSS__
     ctx.fillText(String(value ?? ''), x, y);
   }
   function fitText(value, x, y, maxWidth, size, color, weight = 400,
-                   minSize = 12, align = 'left', mono = false) {
+                   minSize = 12, align = 'left', mono = false, ellipsize = false) {
     let actual = size;
     while (actual > minSize) {
       const px = setFont(actual, weight, mono);
@@ -246,7 +259,16 @@ __FONT_CSS__
       actual -= 1;
       if (px <= 9) break;
     }
-    text(value, x, y, actual, color, weight, align, 'alphabetic', mono);
+    let display = String(value ?? '');
+    setFont(actual, weight, mono);
+    if (ellipsize && ctx.measureText(display).width > maxWidth) {
+      let clipped = display;
+      while (clipped.length > 1 && ctx.measureText(clipped + '…').width > maxWidth) {
+        clipped = clipped.slice(0, -1);
+      }
+      display = clipped + '…';
+    }
+    text(display, x, y, actual, color, weight, align, 'alphabetic', mono);
     return actual;
   }
   function wrapLines(value, maxWidth, size, weight = 400, maxLines = 2) {
@@ -346,6 +368,48 @@ __FONT_CSS__
     }
   }
 
+  function topCommentRows() {
+    if (!Array.isArray(summary.top_texts)) return [];
+    return summary.top_texts.map((item) => {
+      const title = Array.isArray(item) ? item[0] : item && (item.text || item.word);
+      const value = Array.isArray(item) ? item[1] : item && item.count;
+      return { title: String(title || '').trim(), count: Math.max(0, Number(value) || 0) };
+    }).filter((item) => item.title).slice(0, 3);
+  }
+
+  function summaryBars() {
+    if (!Array.isArray(summary.dm_bars)) return [];
+    return summary.dm_bars.map((value) => Math.max(0, Number(value) || 0));
+  }
+
+  function drawCoverWave(x, y, w, h) {
+    if (theme.show_dm === false) return;
+    const values = summaryBars();
+    if (!values.length) return;
+    const maxValue = values.reduce((max, value) => Math.max(max, value), 1);
+    const baseline = y + h;
+    const points = values.map((value, i) => ({
+      x: x + w * i / Math.max(1, values.length - 1),
+      y: baseline - h * .72 * value / maxValue
+    }));
+    const area = ctx.createLinearGradient(0, y + h * .25, 0, baseline);
+    area.addColorStop(0, hexAlpha(COLOR.primary, .20));
+    area.addColorStop(1, hexAlpha(COLOR.primary, 0));
+    ctx.beginPath();
+    ctx.moveTo(x, baseline);
+    points.forEach((point) => ctx.lineTo(point.x, point.y));
+    ctx.lineTo(x + w, baseline);
+    ctx.closePath();
+    ctx.fillStyle = area;
+    ctx.fill();
+    ctx.beginPath();
+    points.forEach((point, i) => i ? ctx.lineTo(point.x, point.y) : ctx.moveTo(point.x, point.y));
+    ctx.strokeStyle = hexAlpha(COLOR.primary, .34);
+    ctx.lineWidth = Math.max(1.5, 2 * U);
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+
   function drawCover(x, y, w, h, alpha = 1) {
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -353,6 +417,13 @@ __FONT_CSS__
     ctx.clip();
     ctx.fillStyle = COLOR.panel2;
     ctx.fillRect(x, y, w, h);
+    const glow = ctx.createRadialGradient(x + w * .82, y + h * .12, 0,
+      x + w * .82, y + h * .12, w * .68);
+    glow.addColorStop(0, hexAlpha(COLOR.primary, .15));
+    glow.addColorStop(1, hexAlpha(COLOR.primary, 0));
+    ctx.fillStyle = glow;
+    ctx.fillRect(x, y, w, h);
+
     if (coverImage) {
       const scale = Math.max(w / coverImage.width, h / coverImage.height);
       const dw = coverImage.width * scale, dh = coverImage.height * scale;
@@ -362,8 +433,49 @@ __FONT_CSS__
       shade.addColorStop(1, 'rgba(0,0,0,.42)');
       ctx.fillStyle = shade;
       ctx.fillRect(x, y, w, h);
+      rr(x + 22 * U, y + 22 * U, 112 * U, 32 * U, 16 * U);
+      ctx.fillStyle = 'rgba(8,10,15,.48)';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x + 39 * U, y + 38 * U, 4 * U, 0, Math.PI * 2);
+      ctx.fillStyle = COLOR.primary;
+      ctx.fill();
+      text('直播回顾', x + 51 * U, y + 39 * U, 14, COLOR.text, 600,
+        'left', 'middle');
     } else {
-      text('暂无封面', x + w / 2, y + h / 2, 20, COLOR.text3, 400, 'center', 'middle');
+      drawCoverWave(x, y + h * .34, w, h * .66);
+      const comments = theme.show_ranklists === false || theme.show_top_texts === false
+        ? [] : topCommentRows();
+      const coverLabel = comments.length ? '弹幕精选' : '弹幕回顾';
+      text(coverLabel, x + 30 * U, y + 44 * U, 16, COLOR.primary, 600);
+      text('LIVE MOMENTS', x + w - 30 * U, y + 44 * U, 12, COLOR.text3,
+        400, 'right', 'alphabetic', true);
+      if (comments.length) {
+        const startY = y + h * .34;
+        const gap = Math.min(64 * U, h * .145);
+        comments.forEach((item, i) => {
+          const rowY = startY + i * gap;
+          text(String(i + 1).padStart(2, '0'), x + 30 * U, rowY,
+            15, COLOR.text3, 600, 'left', 'alphabetic', true);
+          const countText = `${fmtInt(item.count)} 条`;
+          setFont(14, 400, true);
+          const countW = ctx.measureText(countText).width;
+          text(countText, x + w - 30 * U, rowY,
+            14, COLOR.text3, 400, 'right', 'alphabetic', true);
+          fitText(`「${item.title}」`, x + 76 * U, rowY,
+            Math.max(80 * U, w - 140 * U - countW),
+            i === 0 ? 31 : 25, i === 0 ? COLOR.text : COLOR.text2,
+            i === 0 ? 700 : 400, 15, 'left', false, true);
+        });
+      } else {
+        text('本场弹幕', x + 32 * U, y + h * .47, 20, COLOR.text2);
+        fitText(fmtInt(summary.danmaku), x + 30 * U, y + h * .68,
+          w - 60 * U, 64, COLOR.text, 700, 24);
+      }
+      text(`弹幕总数  ${fmtInt(summary.danmaku)}`, x + 30 * U,
+        y + h - 24 * U, 15, COLOR.text2);
+      text('直播数据舱', x + w - 30 * U, y + h - 24 * U, 14,
+        COLOR.text3, 400, 'right');
     }
     ctx.restore();
     rr(x, y, w, h, 18 * U);
@@ -372,50 +484,232 @@ __FONT_CSS__
     ctx.stroke();
   }
 
+  function summaryMetrics() {
+    const items = [];
+    if (theme.show_cards === false) return items;
+    if (theme.card_danmaku !== false) {
+      items.push({ key: 'danmaku', label: '弹幕总数', color: COLOR.text });
+    }
+    if (theme.card_users !== false) {
+      items.push({ key: 'users', label: '发言观众', color: COLOR.blue });
+    }
+    const audEnabled = theme.card_aud_peak !== false;
+    const popEnabled = theme.card_pop_peak !== false;
+    if (audEnabled && summary.has_aud) {
+      items.push({ key: 'aud_peak', label: '峰值观众', color: COLOR.blue });
+    } else if (popEnabled && summary.has_pop) {
+      items.push({ key: 'pop_peak', label: '峰值人气', color: COLOR.primary });
+    } else if (audEnabled) {
+      items.push({ key: 'aud_peak', label: '峰值观众', color: COLOR.blue });
+    } else if (popEnabled) {
+      items.push({ key: 'pop_peak', label: '峰值人气', color: COLOR.primary });
+    }
+    if (theme.card_revenue !== false) {
+      items.push({ key: 'revenue', label: '总营收', color: COLOR.gold });
+    }
+    return items.slice(0, 4);
+  }
+
+  function drawSummaryStats(items, top, p) {
+    if (!items.length) return;
+    ctx.save();
+    ctx.globalAlpha = p;
+    ctx.strokeStyle = COLOR.border;
+    ctx.lineWidth = U;
+    ctx.beginPath();
+    ctx.moveTo(M, top);
+    ctx.lineTo(M + CW, top);
+    ctx.stroke();
+    const colW = CW / items.length;
+    items.forEach((item, i) => {
+      const x = M + i * colW;
+      const dy = (1 - p) * 10 * U;
+      fitText(item.label, x, top + 30 * U + dy, colW - 24 * U,
+        16, COLOR.text3, 400, 12);
+      fitText(cardValue(item.key, p), x, top + 78 * U + dy,
+        colW - 24 * U, PORTRAIT ? 38 : 36, item.color, 700, 18);
+    });
+    ctx.restore();
+  }
+
+  function drawSummaryActivity(y, h, local) {
+    if (theme.show_dm === false || h < 100 * U) return;
+    const values = summaryBars();
+    const enter = easeOut((local - .16) / .52);
+    const compact = h < 210 * U;
+    const panelH = values.length ? h : Math.min(h, 240 * U);
+    ctx.save();
+    ctx.globalAlpha = enter;
+    panel(M, y, CW, panelH, COLOR.panel, 16 * U);
+    const headX = M + 24 * U;
+    text('弹幕活跃趋势', headX, y + (compact ? 30 : 36) * U,
+      compact ? 17 : 19, COLOR.text2, 600);
+    if (values.length) {
+      const peak = values.reduce((best, value, i) =>
+        value > values[best] ? i : best, 0);
+      text(`峰值 ${fmtInt(values[peak])} 条/分`, M + CW - 24 * U,
+        y + (compact ? 30 : 36) * U, 15, COLOR.text3,
+        400, 'right', 'alphabetic', true);
+    }
+    if (!values.length) {
+      text('本场暂无弹幕分钟分布', M + CW / 2, y + panelH * .60,
+        18, COLOR.text3, 400, 'center', 'middle');
+      ctx.restore();
+      return;
+    }
+
+    const plotLeft = M + (compact ? 28 : 76) * U;
+    const plotRight = M + CW - 28 * U;
+    const plotTop = y + (compact ? 56 : 76) * U;
+    const plotBottom = y + h - (compact ? 20 : 48) * U;
+    const plotW = Math.max(1, plotRight - plotLeft);
+    const plotH = Math.max(1, plotBottom - plotTop);
+    const maxValue = values.reduce((max, value) => Math.max(max, value), 1);
+    const gridCount = compact ? 2 : 3;
+    ctx.lineWidth = U;
+    for (let i = 0; i <= gridCount; i++) {
+      const gy = plotTop + plotH * i / gridCount;
+      ctx.strokeStyle = hexAlpha(COLOR.border, i === gridCount ? .9 : .55);
+      ctx.beginPath();
+      ctx.moveTo(plotLeft, gy);
+      ctx.lineTo(plotRight, gy);
+      ctx.stroke();
+      if (!compact) {
+        text(fmtInt(maxValue * (1 - i / gridCount)), M + 58 * U, gy,
+          12, COLOR.text3, 400, 'right', 'middle', true);
+      }
+    }
+
+    const pxAt = (i) => plotLeft + plotW * i / Math.max(1, values.length - 1);
+    const pyAt = (value) => plotBottom - plotH * value / maxValue;
+    const revealW = Math.max(1, plotW * enter);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(plotLeft - 2 * U, plotTop - 12 * U, revealW + 4 * U, plotH + 24 * U);
+    ctx.clip();
+
+    const area = ctx.createLinearGradient(0, plotTop, 0, plotBottom);
+    area.addColorStop(0, hexAlpha(COLOR.primary, .28));
+    area.addColorStop(1, hexAlpha(COLOR.primary, .015));
+    ctx.beginPath();
+    ctx.moveTo(plotLeft, plotBottom);
+    values.forEach((value, i) => ctx.lineTo(pxAt(i), pyAt(value)));
+    ctx.lineTo(pxAt(values.length - 1), plotBottom);
+    ctx.closePath();
+    ctx.fillStyle = area;
+    ctx.fill();
+
+    ctx.beginPath();
+    values.forEach((value, i) => {
+      const px = pxAt(i), py = pyAt(value);
+      if (i) ctx.lineTo(px, py);
+      else ctx.moveTo(px, py);
+    });
+    ctx.strokeStyle = COLOR.primary;
+    ctx.lineWidth = Math.max(1.5, 2.4 * U);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    if (values.length === 1) {
+      ctx.beginPath();
+      ctx.arc(plotLeft + plotW / 2, pyAt(values[0]), 4 * U, 0, Math.PI * 2);
+      ctx.fillStyle = COLOR.primary;
+      ctx.fill();
+    }
+    ctx.restore();
+
+    if (!compact) {
+      text('0 分钟', plotLeft, plotBottom + 28 * U, 12, COLOR.text3);
+      text(`${values.length} 个分钟桶`, plotRight, plotBottom + 28 * U,
+        12, COLOR.text3, 400, 'right');
+    }
+    ctx.restore();
+  }
+
   function drawSummary(local) {
     const p = easeOut((local - .04) / .45);
     const contentTop = 205 * U;
+    const showCover = theme.show_cover !== false;
+    const watched = summary.watched_show || summary.watched_recorded;
+    let tx = M, tw = CW, titleSize = 44;
+    let titleLineH = 60 * U * Math.max(1, FONT_SCALE);
+    let titleBaseline = contentTop + 40 * U;
+    let metaY = contentTop + 250 * U;
+    let coverBottom = contentTop;
+
     if (PORTRAIT) {
+      titleSize = 46;
+      titleLineH = 62 * U * Math.max(1, FONT_SCALE);
+      titleBaseline = null;
       const coverW = CW, coverH = CW * 9 / 16;
-      if (theme.show_cover !== false) {
+      if (showCover) {
         drawCover(M, contentTop, coverW, coverH, p);
+        coverBottom = contentTop + coverH;
       }
-      const textY = contentTop + (theme.show_cover !== false ? coverH + 48 * U : 20 * U);
-      const titleSize = 46;
+      const textY = contentTop + (showCover ? coverH + 48 * U : 20 * U);
+      titleBaseline = textY;
       const lines = wrapLines(summary.title || '（未获取到直播标题）', CW, titleSize, 700, 3);
-      lines.forEach((line, i) => text(line, M, textY + i * 62 * U, titleSize,
-        COLOR.text, 700));
-      const metaY = textY + lines.length * 62 * U + 22 * U;
-      fitText(`${summary.anchor || summary.vup || '未知主播'}　房间号 ${summary.room_id || '—'}`,
-        M, metaY, CW, 24, COLOR.text2, 400, 16);
-      text(`${summary.date || '日期未知'}　直播时长 ${fmtDuration(summary.span_sec)}`,
-        M, metaY + 44 * U, 20, COLOR.text3);
-      if (summary.live_start) {
-        text(`开播 ${String(summary.live_start).slice(11, 16)}`,
-          M, metaY + 80 * U, 18, COLOR.text3);
-      }
-      const watched = summary.watched_show || summary.watched_recorded;
-      if (watched) text(`累计看过：${watched}`, M, metaY + 120 * U, 20, COLOR.gold);
+      lines.forEach((line, i) => text(line, M, textY + i * titleLineH,
+        titleSize, COLOR.text, 700));
+      metaY = textY + lines.length * titleLineH + 22 * U;
     } else {
-      const showCover = theme.show_cover !== false;
       const coverW = showCover ? CW * .47 : 0;
       const coverH = showCover ? coverW * 9 / 16 : 0;
-      if (showCover) drawCover(M, contentTop, coverW, coverH, p);
-      const tx = showCover ? M + coverW + 48 * U : M;
-      const tw = showCover ? CW - coverW - 48 * U : CW;
-      const lines = wrapLines(summary.title || '（未获取到直播标题）', tw, 44, 700, 3);
-      lines.forEach((line, i) => text(line, tx, contentTop + 40 * U + i * 60 * U,
-        44, COLOR.text, 700));
-      const y = contentTop + 250 * U;
-      text(`${summary.anchor || summary.vup || '未知主播'}　房间号 ${summary.room_id || '—'}`,
-        tx, y, 24, COLOR.text2);
-      text(`${summary.date || '日期未知'}　直播时长 ${fmtDuration(summary.span_sec)}`,
-        tx, y + 48 * U, 20, COLOR.text3);
-      if (summary.live_start) text(`开播 ${String(summary.live_start).slice(11, 16)}`,
-        tx, y + 86 * U, 18, COLOR.text3);
-      const watched = summary.watched_show || summary.watched_recorded;
-      if (watched) text(`累计看过：${watched}`, tx, y + 132 * U, 20, COLOR.gold);
+      if (showCover) {
+        drawCover(M, contentTop, coverW, coverH, p);
+        coverBottom = contentTop + coverH;
+      }
+      tx = showCover ? M + coverW + 48 * U : M;
+      tw = showCover ? CW - coverW - 48 * U : CW;
+      const lines = wrapLines(summary.title || '（未获取到直播标题）', tw, titleSize, 700, 3);
+      lines.forEach((line, i) => text(line, tx, titleBaseline + i * titleLineH,
+        titleSize, COLOR.text, 700));
+      metaY = Math.max(metaY, titleBaseline + Math.max(1, lines.length) * titleLineH + 34 * U);
     }
+
+    const eyebrowY = contentTop - 30 * U;
+    ctx.fillStyle = COLOR.primary;
+    rr(M, eyebrowY - 12 * U, 24 * U, 3 * U, 2 * U);
+    ctx.fill();
+    text('直播回顾', M + 36 * U, eyebrowY, 16, COLOR.primary, 600);
+
+    const roomText = `房间号 ${summary.room_id || '—'}`;
+    const anchor = String(summary.anchor || summary.vup || '未知主播');
+    setFont(24, 400);
+    const combinedMeta = `${anchor}　${roomText}`;
+    if (ctx.measureText(combinedMeta).width <= tw) {
+      text(combinedMeta, tx, metaY, 24, COLOR.text2);
+    } else {
+      fitText(roomText, tx + tw, metaY, Math.max(120 * U, tw * .42),
+        24, COLOR.text2, 400, 14, 'right', false, true);
+      setFont(24, 400);
+      const roomW = Math.min(tw * .42, ctx.measureText(roomText).width);
+      fitText(anchor, tx, metaY, Math.max(120 * U, tw - roomW - 36 * U),
+        24, COLOR.text2, 400, 16, 'left', false, true);
+    }
+    fitText(`${summary.date || '日期未知'}　直播时长 ${fmtDuration(summary.span_sec)}`,
+      tx, metaY + 48 * U, tw, 20, COLOR.text3, 400, 12,
+      'left', false, true);
+    let lastMeta = metaY + 48 * U;
+    if (summary.live_start) {
+      lastMeta = metaY + 86 * U;
+      text(`开播 ${String(summary.live_start).slice(11, 16)}`,
+        tx, lastMeta, 18, COLOR.text3);
+    }
+    if (watched) {
+      lastMeta = metaY + 132 * U;
+      text(`累计看过：${watched}`, tx, lastMeta, 20, COLOR.gold);
+    }
+
+    const metrics = summaryMetrics();
+    const chartBottom = H - 112 * U;
+    let statsTop = lastMeta + 62 * U;
+    if (PORTRAIT && showCover) statsTop = Math.max(statsTop, 1120 * U);
+    if (!PORTRAIT && showCover) statsTop = Math.max(statsTop, coverBottom + 38 * U);
+    const statsH = metrics.length ? 104 * U : 0;
+    drawSummaryStats(metrics, statsTop, p);
+    drawSummaryActivity(statsTop + statsH, chartBottom - statsTop - statsH, local);
   }
 
   function cardValue(key, p) {

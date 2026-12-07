@@ -1984,15 +1984,17 @@ async function loadFiles() {
       <td>${fmt.size(f.size)}</td>
       <td>${f.age_hour < 1 ? '刚刚' : f.age_hour < 24
         ? `${f.age_hour.toFixed(1)} 小时前` : `${(f.age_hour / 24).toFixed(1)} 天前`}</td>
-      <td>
-        <button class="btn btn-sm" data-preview="${fmt.esc(f.path)}">预览</button>
+      <td class="row-actions-cell">
+        <div class="row-actions">
+          <button class="btn btn-sm btn-ghost" data-preview="${fmt.esc(f.path)}">预览</button>
         ${state.filesKind === 'records'
-          ? `<button class="btn btn-sm btn-primary" data-report="${fmt.esc(f.path)}">静态战报</button>
-             <button class="btn btn-sm" data-animated-report="${fmt.esc(f.path)}">动态战报</button>` : ''}
+          ? `<button class="btn btn-sm btn-report btn-static-report" data-report="${fmt.esc(f.path)}">静态战报</button>
+             <button class="btn btn-sm btn-report btn-animated-report" data-animated-report="${fmt.esc(f.path)}">动态战报</button>` : ''}
         ${state.filesKind === 'records' && !f.deduped
-          ? `<button class="btn btn-sm op-dedup" data-dedup="${fmt.esc(f.path)}">去重</button>`
+          ? `<button class="btn btn-sm btn-ghost op-dedup" data-dedup="${fmt.esc(f.path)}">去重</button>`
           : f.deduped ? '<span class="row-state-tag deduped op-dedup">已去重</span>' : ''}
-        <a class="btn btn-sm" href="/api/files/download?kind=${state.filesKind}&path=${encodeURIComponent(f.path)}">下载</a>
+        <a class="btn btn-sm btn-ghost" href="/api/files/download?kind=${state.filesKind}&path=${encodeURIComponent(f.path)}">下载</a>
+        </div>
       </td>
     </tr>`).join('');
 }
@@ -5164,9 +5166,21 @@ async function openDedup(kind, path, displayName) {
   await dedupPreview();
 }
 
+/* 窗口秒数同时受输入框 min/max/step 约束；无效值不发请求，避免负数被 Number 转成 0 */
+function readDedupWindow() {
+  const input = $('#dedupWindow');
+  if (!input.checkValidity()) {
+    input.focus();
+    input.reportValidity();
+    return null;
+  }
+  return Math.max(0, Number(input.value) || 0);
+}
+
 /* 预览去重统计与刷屏样例（不落盘） */
 async function dedupPreview() {
-  const w = Math.max(0, Number($('#dedupWindow').value) || 0);
+  const w = readDedupWindow();
+  if (w === null) return;
   $('#dedupBody').innerHTML = '<div class="muted">正在分析…</div>';
   try {
     const r = await api('/api/dedup/preview',
@@ -5198,7 +5212,8 @@ $('#dedupMask').addEventListener('click', (e) => {
 });
 $('#dedupRePreview').addEventListener('click', dedupPreview);
 $('#dedupConfirm').addEventListener('click', async () => {
-  const w = Math.max(0, Number($('#dedupWindow').value) || 0);
+  const w = readDedupWindow();
+  if (w === null) return;
   const btn = $('#dedupConfirm');
   btn.disabled = true; btn.textContent = '去重中…';
   try {
