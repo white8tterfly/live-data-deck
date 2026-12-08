@@ -557,6 +557,27 @@ def test_regenerate_ass_normal(client, manager, monkeypatch):
     assert (info["vdir"] / f"{SESSION}.ass").is_file()
 
 
+@pytest.mark.tc("TC-DSRCOL-B01")
+def test_regenerate_ass_keeps_danmaku_color_and_alpha(client, manager, monkeypatch):
+    """接口重新生成的普通弹幕使用可被 libass 识别的颜色与独立透明度标签。"""
+    _no_ffmpeg(monkeypatch)
+    info = make_session(manager)
+    row = dm(T0 + 1, 1, "彩色接口弹幕")
+    row.update({"color": 0xFF3FE3, "mode": 5})
+    write_jsonl(manager, [row])
+    saved = client.put("/api/danmaku-style", json={"opacity": 0.5})
+    assert saved.status_code == 200
+
+    r = client.post("/api/videos/regenerate-ass",
+                    json={"vup": VUP, "session": SESSION})
+    assert r.status_code == 200
+    ass = (info["vdir"] / f"{SESSION}.ass").read_text(encoding="utf-8")
+    line = next(x for x in ass.splitlines() if "彩色接口弹幕" in x)
+    assert "\\1c&HE33FFF&" in line
+    assert "\\1a&H80&" in line
+    assert not re.search(r"\\1c&H[0-9A-Fa-f]{8}", line)
+
+
 @pytest.mark.tc("TC-SCL-B04")
 def test_regenerate_ass_uses_saved_sc_layout(client, manager, monkeypatch):
     """老场次重新生成时读取已保存的 SC 位置与宽度，不重写 FLV。"""

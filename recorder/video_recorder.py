@@ -777,6 +777,16 @@ def _ass_hex(hex_color: str, alpha: int = 0) -> str:
     return _ass_color(int(str(hex_color).lstrip("#"), 16), alpha)
 
 
+def _danmaku_color_tags(rgb: int, alpha: int) -> str:
+    """普通弹幕的 PrimaryColour 与透明度标签。
+
+    行内 \\1c 只写六位 BGR，alpha 单独交给 \\1a。把非零 alpha 拼进八位 \\1c
+    会让部分 libass 解析失败并沿用样式白色，50% 透明度下彩色弹幕因此全部变白。
+    """
+    bgr = _ass_color(rgb)[4:]       # 去掉 &H 与两位 alpha，只留 BBGGRR
+    return f"\\1c&H{bgr}&\\1a&H{alpha:02X}&"
+
+
 def _fit_single_line(text: str, font_h: float, max_w: float) -> str:
     """把标题压进可用宽度；超长时逐字砍掉尾部并补省略号。"""
     if _text_px(text, font_h) <= max_w:
@@ -1164,7 +1174,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     events.append((rel,
                         f"Dialogue: 1,{_ass_time(rel)},{_ass_time(rel + FIXED_DUR)},"
                         f"FixedTop,,0,0,0,,{{\\an8\\pos({W // 2},{y})"
-                        f"\\1c{_ass_color(rgb, alpha)}}}{text}"))
+                        f"{_danmaku_color_tags(rgb, alpha)}}}{text}"))
                     placed = True
                     break
             continue
@@ -1179,7 +1189,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     events.append((rel,
                         f"Dialogue: 1,{_ass_time(rel)},{_ass_time(rel + FIXED_DUR)},"
                         f"FixedBottom,,0,0,0,,{{\\an2\\pos({W // 2},{y})"
-                        f"\\1c{_ass_color(rgb, alpha)}}}{text}"))
+                        f"{_danmaku_color_tags(rgb, alpha)}}}{text}"))
                     placed = True
                     break
             continue
@@ -1206,7 +1216,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         events.append((emit_t,
             f"Dialogue: 0,{_ass_time(emit_t)},{_ass_time(emit_t + dur)},"
             f"Danmaku,,0,0,0,,{{\\an7\\move({W},{y},{-round(w)},{y})"
-            f"\\1c{_ass_color(rgb, alpha)}}}{text}"))
+            f"{_danmaku_color_tags(rgb, alpha)}}}{text}"))
 
     # 已自然到期与仍存活的卡片都要渲染（到期仅表示时间轴停留结束）
     flush_sc_cards(done_sc + active_sc)
