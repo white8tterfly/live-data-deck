@@ -77,7 +77,8 @@ class RecorderManager:
         self.target_store = TargetStore()
         self.theme_store = ThemeStore()
         from . import theme as theme_mod
-        self.animated_theme_store = ThemeStore(theme_mod.ANIMATED_THEME_FILE)
+        self.animated_theme_store = ThemeStore(
+            theme_mod.ANIMATED_THEME_FILE, animated=True)
         self.settings: Settings = self.settings_store.settings
         self.tasks: dict[int, asyncio.Task] = {}
         self.runtimes: dict[int, RoomRuntime] = {}

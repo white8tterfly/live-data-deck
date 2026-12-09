@@ -6,12 +6,17 @@ ffmpeg 不随程序内置：PATH 中检测到才启用秒切/烧录；检测不�
 from __future__ import annotations
 
 import functools
+import logging
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from .startup import no_window_kwargs
+
+_log = logging.getLogger("ldd.media")
 
 
 @functools.lru_cache(maxsize=1)
@@ -306,7 +311,8 @@ def probe_duration(ffmpeg: dict, path: Path) -> float | None:
 def burn_subtitle(ffmpeg: dict, src: Path, ass_path: Path, dst: Path,
                   duration_hint: float | None = None,
                   progress_cb=None, start_sec: float | None = None,
-                  duration_sec: float | None = None) -> dict:
+                  duration_sec: float | None = None,
+                  fonts_dir: Path | str | None = None) -> dict:
     """ffmpeg 把 ASS 弹幕字幕烧录进视频，输出 MP4（H.264 重编码、音频流拷贝）。
 
     -vf ass 滤镜路径按 filtergraph 规则转义；-progress pipe:1 流式输出进度，
@@ -314,7 +320,31 @@ def burn_subtitle(ffmpeg: dict, src: Path, ass_path: Path, dst: Path,
     start_sec / duration_sec 给出时只处理源视频中的这一段：-ss 前置输入定位，
     重编码后时间戳从 0 起算，配合已平移的字幕即可对齐片段。
     """
+    font_stage = None
+    if fonts_dir is None:
+        try:
+            from .danmaku_style import get_store
+            from .fonts import resolve_font_path
+
+            source = resolve_font_path(get_store().style.font_file,
+                                       default_noto=False)
+            if source is not None and source.is_file():
+                font_stage = Path(tempfile.mkdtemp(prefix="ldd-ass-font-"))
+                staged = font_stage / source.name
+                try:
+                    os.link(source, staged)
+                except OSError:
+                    shutil.copy2(source, staged)
+                fonts_dir = font_stage
+        except Exception as exc:
+            # 可选字体准备失败时仍允许 ffmpeg 按系统字体烧录。
+            _log.warning("弹幕字体目录准备失败，改用系统字体：%s", type(exc).__name__)
+            fonts_dir = None
     vf = f"ass='{_filter_path(ass_path)}'"
+    if fonts_dir is not None and str(fonts_dir).strip():
+        directory = Path(fonts_dir)
+        if directory.is_dir():
+            vf += f":fontsdir='{_filter_path(directory)}'"
     cmd = [
         ffmpeg["path"], "-y", "-hide_banner", "-loglevel", "error",
         "-progress", "pipe:1", "-nostats",
@@ -333,42 +363,46 @@ def burn_subtitle(ffmpeg: dict, src: Path, ass_path: Path, dst: Path,
         str(dst),
     ]
     try:
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True, encoding="utf-8", errors="replace",
-                             **no_window_kwargs())
-    except OSError as e:
-        raise RuntimeError(f"ffmpeg 启动失败：{e}") from e
-    assert p.stdout is not None
-    for line in p.stdout:
-        line = line.strip()
-        # 只认无歧义的 out_time=HH:MM:SS.ffffff（out_time_ms 字段名实为微秒的历史坑，不用）
-        if not (progress_cb and duration_hint
-                and line.startswith("out_time=")):
-            continue
-        val = line.partition("=")[2]
-        neg = val.startswith("-")
-        if neg:
-            val = val[1:]
-        parts = val.split(":")
-        if len(parts) != 3:
-            continue
         try:
-            sec = (int(parts[0]) * 3600 + int(parts[1]) * 60
-                   + float(parts[2]))
-        except ValueError:
-            continue
-        if neg:
-            sec = -sec
-        pct = min(100, int(max(0.0, sec) / duration_hint * 100))
-        progress_cb(max(0, pct))
-    p.wait()
-    if p.returncode != 0:
-        tail = (p.stderr.read() or "").strip().splitlines()[-3:] if p.stderr else []
-        raise RuntimeError("ffmpeg 烧录失败：" + " / ".join(tail)[:300])
-    size = dst.stat().st_size if dst.exists() else 0
-    if progress_cb:
-        progress_cb(100)
-    return {"file": dst.name, "size": size}
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True, encoding="utf-8", errors="replace",
+                                 **no_window_kwargs())
+        except OSError as e:
+            raise RuntimeError(f"ffmpeg 启动失败：{e}") from e
+        assert p.stdout is not None
+        for line in p.stdout:
+            line = line.strip()
+            # 只认无歧义的 out_time=HH:MM:SS.ffffff（out_time_ms 字段名实为微秒的历史坑，不用）
+            if not (progress_cb and duration_hint
+                    and line.startswith("out_time=")):
+                continue
+            val = line.partition("=")[2]
+            neg = val.startswith("-")
+            if neg:
+                val = val[1:]
+            parts = val.split(":")
+            if len(parts) != 3:
+                continue
+            try:
+                sec = (int(parts[0]) * 3600 + int(parts[1]) * 60
+                       + float(parts[2]))
+            except ValueError:
+                continue
+            if neg:
+                sec = -sec
+            pct = min(100, int(max(0.0, sec) / duration_hint * 100))
+            progress_cb(max(0, pct))
+        p.wait()
+        if p.returncode != 0:
+            tail = (p.stderr.read() or "").strip().splitlines()[-3:] if p.stderr else []
+            raise RuntimeError("ffmpeg 烧录失败：" + " / ".join(tail)[:300])
+        size = dst.stat().st_size if dst.exists() else 0
+        if progress_cb:
+            progress_cb(100)
+        return {"file": dst.name, "size": size}
+    finally:
+        if font_stage is not None:
+            shutil.rmtree(font_stage, ignore_errors=True)
 
 
 def _quote(s: str) -> str:

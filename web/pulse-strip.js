@@ -633,7 +633,8 @@
     /* 时间轴首尾刻度（随缩放/平移更新为当前视图范围） */
     var axisCol = cssVar('--text-3') || 'rgba(128,128,128,.7)';
     ctx.fillStyle = axisCol;
-    ctx.font = '10px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.font = '10px ' + ((window.LDDUiFontStack && window.LDDUiFontStack())
+      || '"Noto Sans SC", "Microsoft YaHei UI", sans-serif');
     ctx.textBaseline = 'alphabetic';
     var midT = (this.view.t0 + this.view.t1) / 2;
     ctx.textAlign = 'left';

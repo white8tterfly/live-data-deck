@@ -485,15 +485,40 @@ if os.name == "nt":
     _IDC_PROGRESS = 1112
 
 
+def _register_private_ui_font(font_value: str) -> str:
+    """进程私有加载界面字体，返回 GDI 家族名；失败时使用雅黑候选。"""
+    fallback = "Microsoft YaHei UI"
+    if font_value == "yahei" or os.name != "nt":
+        return fallback
+    try:
+        from .fonts import read_family_name, resolve_font_path
+
+        path = resolve_font_path(font_value)
+        if path is None or not path.is_file():
+            return fallback
+        gdi32 = ctypes.windll.gdi32
+        gdi32.AddFontResourceExW.restype = ctypes.c_int
+        gdi32.AddFontResourceExW.argtypes = [
+            ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_void_p]
+        # FR_PRIVATE：只供本进程使用，不写入系统字体表。
+        if gdi32.AddFontResourceExW(str(path), 0x10, None):
+            return read_family_name(path)
+    except Exception:
+        pass
+    return fallback
+
+
 class StartupWindow:
     """独立 UI 线程中的启动窗；非 Windows 或创建失败时自动退化为空操作。"""
 
     def __init__(self, version: str, address: str, log_dir: Path,
-                 on_cancel=None, enabled: bool = True) -> None:
+                 on_cancel=None, enabled: bool = True,
+                 font_value: str = "") -> None:
         self.version = version
         self.address = address
         self.log_dir = Path(log_dir)
         self.on_cancel = on_cancel
+        self.font_value = font_value
         self.enabled = bool(enabled and os.name == "nt")
         self.cancelled = threading.Event()
         self.closed = threading.Event()
@@ -551,6 +576,7 @@ class StartupWindow:
             self._state = "loading"
             self._controls = {}
             self._fonts = []
+            self._font_family = _register_private_ui_font(self.font_value)
             self._animation_start = time.monotonic()
             self._dpi = int(_user32.GetDpiForSystem() or 96)
             self._bg_brush = _gdi32.CreateSolidBrush(_BG)
@@ -605,7 +631,7 @@ class StartupWindow:
         def _make_font(self, size: int, weight: int = 400):
             return _gdi32.CreateFontW(
                 -self._s(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0,
-                "Microsoft YaHei UI")
+                getattr(self, "_font_family", "Microsoft YaHei UI"))
 
         def _rebuild_fonts(self) -> None:
             old = self._fonts

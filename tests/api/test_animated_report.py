@@ -76,7 +76,10 @@ def test_real_animated_report_contains_full_summary(client, sample_jsonl, monkey
     assert '"top_texts":[' in html
     assert '"medal_levels":[' in html
     assert "直播数据舱" in html
-    assert "https://" not in html.split("__", 1)[0]
+    # OFL 许可正文可以含官方网址；这里检查的是不会发起请求的远程资源引用。
+    assert 'src="https://' not in html
+    assert "src:url('https://" not in html
+    assert "@import" not in html
     with_meta = client.post("/api/report/animated?with_meta=1", json=body)
     assert with_meta.status_code == 200
     assert with_meta.json()["meta"]["anchor"] == "主播甲"

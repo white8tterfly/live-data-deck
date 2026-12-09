@@ -488,8 +488,11 @@ def test_cli_default_removes_temp_html_and_returns_failure_code(
 
     monkeypatch.setattr("recorder.report.summarize_file", lambda path: {"title": "cli"})
     monkeypatch.setattr("recorder.report.enrich_online", lambda summary: summary)
-    monkeypatch.setattr(theme_mod, "ThemeStore",
-                        lambda path: SimpleNamespace(theme=object()))
+    def fake_store(path, **kwargs):
+        seen["store_kwargs"] = kwargs
+        return SimpleNamespace(theme=object())
+
+    monkeypatch.setattr(theme_mod, "ThemeStore", fake_store)
     monkeypatch.setattr("recorder.animated_report.render_html",
                         lambda summary, theme: b"<html>cli</html>")
 
@@ -502,6 +505,7 @@ def test_cli_default_removes_temp_html_and_returns_failure_code(
     monkeypatch.setattr(animated_video, "render_mp4", success)
     code = animated_video.main([str(src), "--output", str(out)])
     assert code == 0 and out.read_bytes() == b"mp4"
+    assert seen["store_kwargs"] == {"animated": True}
     assert not seen["html"].exists()
 
     def fail(html, output, progress=None):

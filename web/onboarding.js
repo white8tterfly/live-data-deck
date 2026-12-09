@@ -191,7 +191,7 @@
       title: '设置 · 弹幕与字幕',
       text: '<ol>'
         + '<li>调旁挂 <b>ASS 字幕</b>的外观：字体、字号、滚动速度、透明度以及 SC 卡片样式。</li>'
-        + '<li>右侧有<span class="tour-chip">实时预览</span>，改完点本页保存按钮生效。</li>'
+        + '<li>右侧有<span class="tour-chip">实时预览</span>，改完点页面底部保存配置生效。</li>'
         + '<li>生成的 ASS 文件随视频一起用播放器加载，弹幕<span class="tour-kw">不会烧进画面</span>。</li>'
         + '</ol>' },
     { view: 'settings', tab: 'ai', target: '#settingsTabs .st-tab[data-tab="ai"]', fallback: '#settingsTabs',
@@ -207,7 +207,7 @@
       text: '<ol>'
         + '<li>调 PNG 战报的配色、字体、区块与封面文字。</li>'
         + '<li>可先生成<span class="tour-chip">预览</span>看看效果。</li>'
-        + '<li>本页<span class="tour-kw">独立保存</span>，改完点页内的保存按钮即可。</li>'
+        + '<li>本页修改与其他设置一样，点页面底部的<span class="tour-kw">保存配置</span>生效。</li>'
         + '</ol>' },
   ];
 

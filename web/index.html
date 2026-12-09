@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>直播数据舱 · B站直播全数据录制与分析</title>
 <!-- 静态资源带 ?v=N 防缓存版本号：改动对应文件后把 N 加一，浏览器才会加载新版本 -->
-<link rel="stylesheet" href="/styles.css?v=103">
+<link rel="stylesheet" href="/styles.css?v=106">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23fb7299'/%3E%3Cstop offset='1' stop-color='%236fa8c4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='48' height='48' rx='12' fill='url(%23g)'/%3E%3Cg fill='%23fff'%3E%3Ccircle cx='14.1' cy='24' r='3.7'/%3E%3Crect x='21.1' y='17.9' width='4' height='12.2' rx='2' fill-opacity='.9'/%3E%3Crect x='27.5' y='12.8' width='4' height='22.4' rx='2'/%3E%3Crect x='33.9' y='20.5' width='4' height='7' rx='2' fill-opacity='.72'/%3E%3C/g%3E%3C/svg%3E">
 <script>
 /* 主题尽早生效，避免日间模式下先闪一屏深色 */
@@ -78,7 +78,7 @@
         <span id="wsText">连接中…</span>
       </div>
       <span class="version" id="verBadge" role="button" tabindex="0"
-            title="本工具为独立开源项目，与哔哩哔哩（B站/bilibili）无任何隶属、合作或背书关系；点击查看更新">非官方 · v1.7.1<span class="ver-dot" id="verDot" hidden></span></span>
+            title="本工具为独立开源项目，与哔哩哔哩（B站/bilibili）无任何隶属、合作或背书关系；点击查看更新">非官方 · v1.8.0<span class="ver-dot" id="verDot" hidden></span></span>
       <div class="foot-actions">
         <button class="foot-quit" id="btnRestart" type="button"
                 title="停止当前录制并重新启动后台服务">重启服务</button>
@@ -450,6 +450,17 @@
         </div>
 
         <div class="panel">
+          <div class="panel-title">界面外观</div>
+          <div class="form-row">
+            <label for="setUiFontPreset">界面与启动窗字体</label>
+            <select class="input" id="setUiFontPreset"></select>
+            <input class="input font-custom-path" id="setUiFontFile" type="text"
+                   placeholder="选择本机 .ttf / .ttc / .otf 字体文件的完整路径" hidden>
+            <div class="hint">默认 Noto Sans SC；保存后本页和原生启动窗使用新字体。房间号、时间、金额、日志等仍使用等宽字体。微软雅黑只调用本机已安装版本，不随软件分发。</div>
+          </div>
+        </div>
+
+        <div class="panel">
           <div class="panel-title">数据与启动</div>
           <div class="form-row">
             <label>数据保存目录</label>
@@ -612,10 +623,9 @@
       <!-- 设置面板：弹幕样式 -->
       <div class="settings-tabpanel" data-panel="ds">
         <div class="panel">
-          <div class="panel-title">弹幕与字幕样式 <span class="muted">控制旁挂 ASS 字幕与「导出弹幕版」的弹幕观感 · 独立即时保存（不进入下方统一保存）· 存于 config/danmaku_style.json，也可直接编辑该文件</span></div>
+          <div class="panel-title">弹幕与字幕样式 <span class="muted">控制旁挂 ASS 字幕与「导出弹幕版」的弹幕观感 · 修改后点击页面底部保存配置 · 存于 config/danmaku_style.json，也可直接编辑该文件</span></div>
 
           <div class="th-toolbar">
-            <button class="btn btn-sm btn-primary" type="button" id="btnDsSave">保存弹幕样式</button>
             <button class="btn btn-sm" type="button" id="btnDsReset">恢复默认</button>
             <button class="btn btn-sm" type="button" id="btnDsPreviewJump"
                     title="向下滚动到页面底部的实时预览">预览弹幕</button>
@@ -625,8 +635,8 @@
           <div class="ds-layout">
             <div class="ds-form">
               <div class="th-group-title">画布尺寸</div>
-              <div class="th-switch-grid">
-                <label class="th-switch"><input type="radio" name="dsCanvasMode" value="auto" checked><span>自动探测视频分辨率（推荐）</span></label>
+              <div class="th-switch-grid ds-canvas-modes">
+                <label class="th-switch"><input type="radio" id="dsCanvasModeAuto" name="dsCanvasMode" value="auto" checked><span>自动探测视频分辨率（推荐）</span></label>
                 <label class="th-switch"><input type="radio" name="dsCanvasMode" value="manual"><span>手动指定画布宽高</span></label>
               </div>
               <div class="th-form-grid" id="dsManualBox" style="margin-top:8px">
@@ -642,9 +652,16 @@
 
               <div class="th-group-title">字体与字号</div>
               <div class="th-form-grid">
-                <label class="th-field span-2">字体名称（ASS Fontname，需播放/转码机器装有该字体）
-                  <input class="input" id="dsFontFamily" type="text" maxlength="40" value="Microsoft YaHei" placeholder="Microsoft YaHei">
+                <label class="th-field">字幕字体
+                  <select class="input" id="dsFontPreset"></select>
                 </label>
+                <label class="th-field" id="dsFontFamilyLabel">ASS 字体名称（Fontname）
+                  <input class="input" id="dsFontFamily" type="text" maxlength="80" value="Noto Sans SC" placeholder="Noto Sans SC">
+                </label>
+                <label class="th-field span-2 font-custom-path" id="dsFontFileLabel">自定义字体文件（.ttf / .ttc / .otf）
+                  <input class="input" id="dsFontFile" type="text" maxlength="500" placeholder="选择字体文件后自动读取家族名">
+                </label>
+                <div class="th-field muted span-2" id="dsFontHint">内置字体可直接用于本机预览和 ffmpeg 烧录；单独分享 ASS 字幕给其他电脑时，对方仍需安装对应字体。</div>
                 <label class="th-field">字号档位
                   <select class="input" id="dsFontScale"></select>
                 </label>
@@ -820,7 +837,7 @@
       <!-- 设置面板：战报 -->
       <div class="settings-tabpanel" data-panel="theme">
         <div class="panel">
-          <div class="panel-title">战报与自动报告 <span class="muted">自动生成 / 配色 / 字体 / 排版 / 内容区块 · 自动战报随页面底部统一保存，样式在本页独立保存（存于 config/report_theme.json，也可直接编辑该文件）</span></div>
+          <div class="panel-title">战报与自动报告 <span class="muted">自动生成 / 配色 / 字体 / 排版 / 内容区块 · 修改后点击页面底部保存配置（存于 config/report_theme.json，也可直接编辑该文件）</span></div>
 
           <div class="th-group-title">自动战报</div>
           <div class="switch-row"><div><div class="sw-title">直播结束后自动生成战报</div>
@@ -843,7 +860,6 @@
             <button class="btn btn-sm" type="button" data-th-preset="dark">套用深色预设</button>
             <button class="btn btn-sm" type="button" data-th-preset="light">套用浅色预设</button>
             <button class="btn btn-sm" type="button" id="btnThPreview">生成预览</button>
-            <button class="btn btn-sm btn-primary" type="button" id="btnThSave">保存样式</button>
             <button class="btn btn-sm" type="button" id="btnThReset">恢复默认</button>
             <span class="hint inline" id="thResult"></span>
           </div>
@@ -854,12 +870,18 @@
           <div class="th-group-title">字体与排版</div>
           <div class="th-form-grid">
             <div class="th-subgroup">
-              <div class="th-sub-title">字体文件 <span class="muted">留空使用微软雅黑；修改后新生成的战报生效</span></div>
-              <label class="th-field">常规字体文件路径（.ttf / .ttc / .otf）
+              <div class="th-sub-title">正文字体 <span class="muted">默认 Noto Sans SC；修改后新生成的战报生效，数字保留等宽字体</span></div>
+              <label class="th-field">常规字体
+                <select class="input th-font-preset" id="thFontRegularPreset"></select>
+              </label>
+              <label class="th-field font-custom-path" id="thFontRegularFileLabel">自定义常规字体路径（.ttf / .ttc / .otf）
                 <input class="input" id="thFontRegular" type="text"
                        placeholder="如 D:\fonts\SourceHanSansSC-Regular.otf">
               </label>
-              <label class="th-field">粗体字体文件路径
+              <label class="th-field">粗体字体
+                <select class="input th-font-preset" id="thFontBoldPreset"></select>
+              </label>
+              <label class="th-field font-custom-path" id="thFontBoldFileLabel">自定义粗体字体路径
                 <input class="input" id="thFontBold" type="text"
                        placeholder="如 D:\fonts\SourceHanSansSC-Bold.otf">
               </label>
@@ -929,7 +951,7 @@
       <!-- 设置面板：动态战报 -->
       <div class="settings-tabpanel" data-panel="animated">
         <div class="panel">
-          <div class="panel-title">动态战报 <span class="muted">真实场次分幕播放 · 独立配色与内容配置（config/animated_report_theme.json）· 本页样式独立保存，不影响静态 PNG</span></div>
+          <div class="panel-title">动态战报 <span class="muted">真实场次分幕播放 · 独立配色与内容配置（config/animated_report_theme.json）· 修改后点击页面底部保存配置，不影响静态 PNG</span></div>
 
           <div class="th-group-title">自动生成</div>
           <div class="switch-row"><div><div class="sw-title">直播结束后自动生成动态战报 HTML</div>
@@ -960,7 +982,6 @@
             <button class="btn btn-sm" type="button" data-ath-preset="dark">套用深色预设</button>
             <button class="btn btn-sm" type="button" data-ath-preset="light">套用浅色预设</button>
             <button class="btn btn-sm" type="button" id="btnAthPreview">生成动态预览</button>
-            <button class="btn btn-sm btn-primary" type="button" id="btnAthSave">保存动态样式</button>
             <button class="btn btn-sm" type="button" id="btnAthReset">恢复默认</button>
             <span class="hint inline" id="athResult"></span>
           </div>
@@ -971,13 +992,20 @@
           <div class="th-group-title">字体、画布与时长</div>
           <div class="th-form-grid">
             <div class="th-subgroup">
-              <div class="th-sub-title">字体文件 <span class="muted">留空使用系统中文字体；导出 HTML 时会内嵌所选字体</span></div>
-              <label class="th-field">常规字体文件路径（.ttf / .ttc / .otf）
-                <input class="input" id="athFontRegular" type="text" placeholder="如 D:\fonts\SourceHanSansSC-Regular.otf">
+              <div class="th-sub-title">正文字体 <span class="muted">默认 Noto Sans SC；自定义字体和其他内置开源字体会嵌入离线 HTML，微软雅黑仅使用本机字体并保留 Noto 回退</span></div>
+              <label class="th-field">常规字体
+                <select class="input ath-font-preset" id="athFontRegularPreset"></select>
               </label>
-              <label class="th-field">粗体字体文件路径
-                <input class="input" id="athFontBold" type="text" placeholder="如 D:\fonts\SourceHanSansSC-Bold.otf">
+              <label class="th-field font-custom-path" id="athFontRegularFileLabel">自定义常规字体路径（.ttf / .ttc / .otf / .woff / .woff2）
+                <input class="input" id="athFontRegular" type="text" placeholder="填写本机字体完整路径">
               </label>
+              <label class="th-field">粗体字体
+                <select class="input ath-font-preset" id="athFontBoldPreset"></select>
+              </label>
+              <label class="th-field font-custom-path" id="athFontBoldFileLabel">自定义粗体字体路径
+                <input class="input" id="athFontBold" type="text" placeholder="如 D:\fonts\Custom-Bold.woff2">
+              </label>
+              <div class="th-field muted">数字保留等宽字体。分享含自定义字体的 HTML 前，请确认对应字体许可允许嵌入和传播。</div>
             </div>
             <div class="th-subgroup">
               <div class="th-sub-title">画布、速度与时长</div>
@@ -1110,7 +1138,7 @@
         <span class="dirtybar-result" id="saveResult"></span>
         <span class="dirtybar-spacer"></span>
         <button class="btn" id="btnDiscardSettings" type="button">放弃修改</button>
-        <button class="btn btn-primary" id="btnSaveSettings" type="button">保存全部设置</button>
+        <button class="btn btn-primary" id="btnSaveSettings" type="button">保存配置</button>
       </div>
     </section>
   </main>
@@ -1387,7 +1415,7 @@
 
 <div class="toast-wrap" id="toastWrap"></div>
 <!-- 脚本同样带 ?v=N 防缓存，改对应 js 后把 N 加一 -->
-<script src="/onboarding.js?v=16"></script>
-<script src="/pulse-strip.js?v=9"></script>
-<script src="/app.js?v=128"></script>
-<script src="/animated-report-settings.js?v=12"></script>
+<script src="/onboarding.js?v=17"></script>
+<script src="/pulse-strip.js?v=10"></script>
+<script src="/app.js?v=136"></script>
+<script src="/animated-report-settings.js?v=16"></script>

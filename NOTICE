@@ -49,17 +49,64 @@ property of their respective owners and are used for referential purposes only.
   pydantic              MIT
   pydantic_core         MIT
   annotated-types       MIT
+  fonttools             MIT
+  Brotli                MIT
 
   二、随包分发的其他运行时组件（非项目直接依赖，由打包器按依赖链收集）
   attrs                 MIT
   zstandard             BSD-3-Clause
-  brotli                MIT
   cffi                  MIT
 
-以上组件的许可证文本随各自发行包分发：绿色版 _internal 目录下附带了
-attrs / click / pydantic / websockets 四者的许可证副本，位于
-_internal/<包名>-<版本>.dist-info/licenses/ 内；其余组件未随包附带文本，
-可按上表所列名称到对应项目主页获取。
+fontTools 与 Brotli 的许可证原文如下；其余组件的许可证文本随各自发行包分发：
+绿色版 _internal 目录下附带了 attrs / click / pydantic / websockets 等组件的
+许可证副本，位于 _internal/<包名>-<版本>.dist-info/licenses/ 内；未附带文本的
+组件可按上表所列名称到对应项目主页获取。
+
+fontTools
+---------
+MIT License
+
+Copyright (c) 2017 Just van Rossum
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Brotli
+------
+Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 
 ────────────────────────────────────────────────────────────
 三、构建与打包 / Build & Packaging
@@ -79,7 +126,48 @@ _internal/<包名>-<版本>.dist-info/licenses/ 内；其余组件未随包附�
    PATH 中用户自行安装的 ffmpeg，未安装时该功能自动降级。
 
 ────────────────────────────────────────────────────────────
-四、独立实现声明 / Independent Implementation
+四、字体资源 / Font Assets
+────────────────────────────────────────────────────────────
+1. 软件界面、静态战报、动态战报与弹幕字幕共用以下字体预设。除微软雅黑外，
+   字体文件位于 fonts/，绿色版位于 _internal/fonts/，各自的 OFL 原文随包提供：
+
+   Noto Sans SC（Version 2.004）
+     文件：NotoSansSC-wght.ttf；许可：OFL.txt
+     Copyright 2014-2021 Adobe (http://www.adobe.com/),
+     with Reserved Font Name 'Source'.
+     来源：https://github.com/google/fonts/tree/main/ofl/notosanssc
+
+   Smiley Sans / 得意黑（v2.0.1）
+     文件：SmileySans-Oblique.ttf；许可：SmileySans-OFL.txt
+     Copyright (c) 2022--2024, atelierAnchor <https://atelier-anchor.com>
+     来源：https://github.com/atelier-anchor/smiley-sans
+
+   ZCOOL QingKe HuangYou / 站酷庆科黄油体
+     文件：ZCOOLQingKeHuangYou-Regular.ttf；许可：ZCOOLQingKeHuangYou-OFL.txt
+     来源：https://github.com/google/fonts/tree/main/ofl/zcoolqingkehuangyou
+
+   ZCOOL KuaiLe / 站酷快乐体
+     文件：ZCOOLKuaiLe-Regular.ttf；许可：ZCOOLKuaiLe-OFL.txt
+     来源：https://github.com/google/fonts/tree/main/ofl/zcoolkuaile
+
+   上述字体名称未修改。Noto 原始可变字体随程序完整分发；生成离线战报 HTML
+   时，Noto、站酷庆科黄油体和站酷快乐体可按当场文字生成 WOFF2 子集。
+   得意黑的 OFL 声明了保留字体名，因此导出 HTML 时直接嵌入原始 TTF，
+   不做子集化或名称修改。自定义字体可能完整嵌入，其许可由使用者自行确认。
+   子集和格式转换仅用于嵌入用户导出的战报，不改变主要字体名称，并附相应
+   版权与许可信息。
+
+2. “微软雅黑”仅作为本机系统字体选项，通过字体家族名引用。本项目不复制、
+   不打包、不导出微软雅黑字体文件；使用该选项需要查看或渲染设备已合法安装
+   相应系统字体，缺失时由 Noto Sans SC 或系统中文回退字体补足。
+
+3. 用户可自行配置其他字体文件。自定义字体不随本软件安装包分发，
+   但会嵌入用户导出的 HTML；用户需自行确认其许可允许该等嵌入与传播。
+   独立分享的 ASS 字幕不内嵌字体，接收方仍需安装对应字体；使用本机 ffmpeg
+   烧录时，程序通过 libass fontsdir 提供已选择的内置或自定义字体目录。
+
+────────────────────────────────────────────────────────────
+五、独立实现声明 / Independent Implementation
 ────────────────────────────────────────────────────────────
 本项目中的 wbi 请求签名、浏览器同款请求头与连接保活逻辑，是为实现与
 B 站 Web 端正常互操作，对浏览器公开可观察的网络行为所做的独立实现；

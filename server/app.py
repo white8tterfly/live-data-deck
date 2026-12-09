@@ -53,6 +53,7 @@ from recorder.theme import (CARD_META, CARD_COLS_CHOICES, COLOR_META,
                             RANK_META, SECTION_META,
                             ReportTheme, WIDTH_CHOICES, coerce_theme)
 from recorder import following as following_mod
+from recorder import fonts as fonts_mod
 from server.schemas import (AnalysisIn, CaredUserIn, CookieTestIn, DedupBatchIn,
                             DedupIn, EcgSeekIn, LlmTestIn, ReportIn, TargetIn,
                             TargetPatch, TargetsBulkIn, VideoAiIn, VideoCutIn,
@@ -296,6 +297,53 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
         except (OSError, subprocess.SubprocessError) as e:
             raise HTTPException(status_code=500, detail=f"无法打开文件管理器：{e}")
         return {"ok": True, "path": str(target)}
+
+    # 字体资源：预设只接受固定 ID；自定义文件只能来自当前已保存配置。
+    _FONT_MEDIA = {
+        ".ttf": "font/ttf", ".otf": "font/otf", ".ttc": "font/collection",
+        ".woff": "font/woff", ".woff2": "font/woff2",
+    }
+
+    def _font_response(path: Path, *, download_name: str = "") -> FileResponse:
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="字体文件不可用")
+        return FileResponse(
+            path, media_type=_FONT_MEDIA.get(path.suffix.lower(), "application/octet-stream"),
+            filename=download_name or None,
+            headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/fonts/presets")
+    async def font_presets():
+        """四类设置共用的五款字体选项。"""
+        return {"fonts": fonts_mod.preset_meta()}
+
+    @app.get("/api/fonts/preset/{key}")
+    async def preset_font_file(key: str):
+        """读取固定内置字体；微软雅黑没有可下载文件。"""
+        preset = fonts_mod.get_preset(key)
+        if preset is None or preset.system_only or preset.path is None:
+            raise HTTPException(status_code=404, detail="没有可下载的内置字体")
+        return _font_response(preset.path)
+
+    @app.get("/api/fonts/ui-file")
+    async def ui_font_file():
+        """只读取设置中已保存的界面字体，不接受查询参数指定路径。"""
+        value = mgr().settings_store.settings.ui_font
+        path = fonts_mod.resolve_font_path(value) if value else None
+        if path is None or fonts_mod.get_preset(value) is not None:
+            raise HTTPException(status_code=404, detail="当前没有自定义界面字体")
+        return _font_response(path)
+
+    @app.get("/api/fonts/danmaku-file")
+    async def danmaku_font_file():
+        """只读取弹幕样式中已保存的自定义字体。"""
+        value = ds_mod.get_store().style.font_file
+        if not value or fonts_mod.get_preset(value) is not None:
+            raise HTTPException(status_code=404, detail="当前没有自定义弹幕字体")
+        path = fonts_mod.resolve_font_path(value, default_noto=False)
+        if path is None:
+            raise HTTPException(status_code=404, detail="字体文件不可用")
+        return _font_response(path)
 
     # 设置
     @app.put("/api/settings")
@@ -832,6 +880,9 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
                 "ranks": [{"key": k, "label": l} for k, l in RANK_META],
                 "cards": [{"key": k, "label": l} for k, l in CARD_META],
                 "font_scales": list(FONT_SCALES),
+                "fonts": fonts_mod.preset_meta(),
+                "font_extensions": list(
+                    fonts_mod.WEB_FONT_EXT if store.animated else fonts_mod.FONT_EXT),
                 "widths": list(WIDTH_CHOICES),
                 "card_cols": list(CARD_COLS_CHOICES),
                 "orientations": [
@@ -900,7 +951,7 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
     async def preview_animated_report_theme(body: dict):
         """用未保存的动态主题生成可播放样例 HTML，不访问真实录制文件。"""
         try:
-            th = coerce_theme(body, mgr().animated_theme_store.theme)
+            th = coerce_theme(body, mgr().animated_theme_store.theme, animated=True)
             html = await asyncio.to_thread(animated_mod.render_demo_html, th)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
@@ -911,7 +962,9 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
     async def get_danmaku_style():
         """读取弹幕样式及可选项 meta。"""
         st = ds_mod.get_store()
-        return {"style": st.style.public_dict(), "meta": ds_mod.style_meta()}
+        return {"style": st.style.public_dict(),
+                "defaults": ds_mod.DanmakuStyle().public_dict(),
+                "meta": ds_mod.style_meta()}
 
     @app.put("/api/danmaku-style")
     async def put_danmaku_style(body: dict):

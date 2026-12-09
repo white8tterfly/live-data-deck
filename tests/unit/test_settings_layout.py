@@ -11,7 +11,7 @@ ONBOARDING = ROOT / "web" / "onboarding.js"
 
 TABS = ["base", "record", "video", "ds", "ai", "theme", "animated", "about"]
 FIELD_PANELS = {
-    "base": {"setSess", "setDataDir", "setLogDir", "swAutostart"},
+    "base": {"setSess", "setDataDir", "setLogDir", "swAutostart", "setUiFontFile"},
     "record": {
         "setSalt", "swSc", "swGifts", "swEmoticon", "setTitleKeywords",
         "swModeration", "swAnon", "swSanitize", "swAutoStart", "setPoll", "setIdle",
@@ -122,6 +122,28 @@ def test_cared_list_lives_in_analysis_dedup_area_as_dialog():
     assert by_id["caredMask"]["panel"] is None
     assert by_id["caredMask"]["attrs"].get("hidden") is None
     assert by_id["caredTable"]["panel"] is None
+
+
+def test_style_panels_use_the_shared_bottom_save_bar():
+    nodes = parse_index()
+    by_id = {n["attrs"]["id"]: n for n in nodes if "id" in n["attrs"]}
+    for removed in ("btnDsSave", "btnThSave", "btnAthSave"):
+        assert removed not in by_id
+    assert by_id["btnSaveSettings"]["panel"] is None
+    save_html = INDEX.read_text(encoding="utf-8")
+    assert 'id="btnSaveSettings" type="button">保存配置</button>' in save_html
+    assert "ds-canvas-modes" in save_html
+    assert by_id["dsCanvasModeAuto"]["attrs"]["name"] == "dsCanvasMode"
+
+    app = APP.read_text(encoding="utf-8")
+    for endpoint in ("/api/report-theme", "/api/animated-report-theme",
+                     "/api/danmaku-style"):
+        assert endpoint in app
+    assert "discardAllSettings" in app
+    assert "rememberSavedStyle" in app
+    animated = (ROOT / "web" / "animated-report-settings.js").read_text(encoding="utf-8")
+    assert "btnAthSave" not in animated
+    assert "method: 'DELETE'" not in animated
 
 
 def test_onboarding_uses_record_tab_and_no_removed_cared_tab():

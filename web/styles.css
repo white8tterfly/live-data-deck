@@ -52,7 +52,7 @@
   --space-6: 32px;
   --space-7: 48px;
   --space-8: 64px;
-  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI",
+  --font: "LDDUi", "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei",
           "PingFang SC", "Hiragino Sans GB", sans-serif;
   --mono: "JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace;
 
@@ -1854,6 +1854,16 @@ input[type="checkbox"]:checked::after { transform: translateX(16px); background:
   display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
   gap: 8px 14px;
 }
+.ds-canvas-modes {
+  grid-template-columns: max-content max-content;
+  justify-content: start;
+  column-gap: 24px;
+}
+.ds-canvas-modes .th-switch { white-space: nowrap; }
+@media (max-width: 760px) {
+  .ds-canvas-modes { grid-template-columns: minmax(0, 1fr); row-gap: 10px; }
+  .ds-canvas-modes .th-switch { white-space: normal; }
+}
 /* 战报样式面板内的开关组：固定 5 列并限宽，与配色/字体排版区对齐，
    避免超宽屏下 5/10 个开关全部一行、间距被拉散（弹幕样式页的长文字开关组不受影响） */
 .settings-tabpanel[data-panel="theme"] .th-switch-grid,
@@ -1972,6 +1982,25 @@ input[type="checkbox"]:checked::after { transform: translateX(16px); background:
 }
 .animated-report-modal .modal-foot .btn { flex: 0 0 auto; }
 .animated-report-modal .modal-foot .btn-primary { margin-left: auto; }
+/* 动态战报设置页说明较多，辅助文字比其他设置页略大、略亮 */
+.settings-tabpanel[data-panel="animated"] .hint,
+.settings-tabpanel[data-panel="animated"] .muted,
+.settings-tabpanel[data-panel="animated"] .th-field,
+.settings-tabpanel[data-panel="animated"] .th-switch {
+  font-size: 13.5px;
+  color: var(--text-2);
+}
+.settings-tabpanel[data-panel="animated"] .th-sub-title {
+  font-size: 14px;
+  color: var(--text);
+}
+.settings-tabpanel[data-panel="animated"] .th-group-title .muted {
+  margin-left: 10px;
+  line-height: 1.6;
+}
+.settings-tabpanel[data-panel="animated"] .th-field,
+.settings-tabpanel[data-panel="animated"] .th-switch { line-height: 1.5; }
+
 .ath-frame-wrap { display: flex; justify-content: center; margin-top: 12px; }
 .ath-frame-wrap iframe {
   width: min(100%, 430px); height: min(82vh, 790px);
@@ -2303,7 +2332,7 @@ input[type="checkbox"]:checked::after { transform: translateX(16px); background:
 .ds-dm {
   position: absolute;
   white-space: nowrap;
-  font-family: "Microsoft YaHei", sans-serif;
+  font-family: var(--font);
   font-size: var(--ds-fs, 13px);
   font-weight: var(--ds-fw, 400);
   line-height: 1.25;
@@ -2314,7 +2343,7 @@ input[type="checkbox"]:checked::after { transform: translateX(16px); background:
 .ds-fixed-top, .ds-fixed-bottom {
   position: absolute; left: 0; right: 0;
   text-align: center;
-  font-family: "Microsoft YaHei", sans-serif;
+  font-family: var(--font);
   font-size: var(--ds-fs, 13px);
   font-weight: var(--ds-fw, 400);
   opacity: var(--ds-op, 1);
@@ -2326,7 +2355,7 @@ input[type="checkbox"]:checked::after { transform: translateX(16px); background:
 .ds-sc-plain {
   position: absolute; left: 0; right: 0; bottom: 30px;
   text-align: center; z-index: 2;
-  font-family: "Microsoft YaHei", sans-serif;
+  font-family: var(--font);
   font-size: var(--ds-fs, 13px); font-weight: 700;
   color: #ffd730; white-space: nowrap; overflow: hidden;
   pointer-events: none;

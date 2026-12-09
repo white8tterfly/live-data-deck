@@ -146,10 +146,33 @@ class FontResolver:
         key = (want or "", bold, size)
         if key not in self._cache:
             font = None
-            candidates = ([want] if want else []) + self._fallbacks[bold]
+            from .fonts import get_preset, resolve_font_path
+
+            preset = get_preset(want)
+            primary = resolve_font_path(want)
+            noto = resolve_font_path("noto")
+            platform = self._fallbacks[bold]
+            if preset is not None and preset.system_only:
+                # 系统字体没有可分发文件，先走平台候选，再由 Noto 兜底。
+                candidates = [*platform, str(noto)]
+            elif want and primary is not None:
+                # 自定义路径保持用户输入原样，避免改变旧平台 / 测试路径的表示。
+                selected = str(primary) if preset is not None else want
+                candidates = [selected, *platform, str(noto)]
+            elif preset is not None or not want:
+                candidates = [str(noto), *platform]
+            else:
+                candidates = [*platform, str(noto)]
+            candidates = list(dict.fromkeys(p for p in candidates if p))
             for p in candidates:
                 try:
                     font = ImageFont.truetype(p, size)
+                    try:
+                        axes = font.get_variation_axes()
+                        if any(axis.get("name") == "wght" for axis in axes):
+                            font.set_variation_by_axes([700 if bold else 400])
+                    except (OSError, ValueError, AttributeError):
+                        pass
                     break
                 except OSError:
                     continue

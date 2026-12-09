@@ -7,12 +7,15 @@ Web 设置页「战报样式」面板通过 /api/report-theme 读写；命令行
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .config import CONFIG_DIR, _atomic_write_json
+from .fonts import FONT_EXT, WEB_FONT_EXT, get_preset, normalize_font_value
 
+_log = logging.getLogger("ldd.theme")
 THEME_FILE = CONFIG_DIR / "report_theme.json"
 ANIMATED_THEME_FILE = CONFIG_DIR / "animated_report_theme.json"
 
@@ -101,7 +104,8 @@ COLOR_META = (
     ("blue", "弹幕柱状"), ("red", "峰值/警示"), ("area_pop", "人气曲线填充"),
 )
 
-FONT_EXT = (".ttf", ".ttc", ".otf")
+# 浏览器战报还可以内嵌 WOFF / WOFF2；Pillow 静态 PNG 不一定能读取这两种格式。
+ANIMATED_FONT_EXT = WEB_FONT_EXT
 FONT_SCALES = (0.92, 1.0, 1.12)   # 小 / 标准 / 大
 
 # 画布方向：竖屏长图适配手机竖屏浏览（9:16 友好），
@@ -149,7 +153,7 @@ class ReportTheme:
     red: str = DEFAULT_COLORS["red"]
     area_pop: str = DEFAULT_COLORS["area_pop"]
 
-    # 字体：空串 = 系统默认（微软雅黑）；字号档位
+    # 字体：空串 = 内置 Noto，也可存预设 ID 或本机字体文件路径；字号档位
     font_regular: str = ""
     font_bold: str = ""
     font_scale: float = 1.0
@@ -220,24 +224,17 @@ def _hex_color(v) -> str:
     return s.upper()
 
 
-def _font_path(v, field_name: str) -> str:
-    """校验字体后缀且文件真实存在，返回展开后的路径；空串表示用系统默认。"""
-    s = str(v).strip().strip('"')
-    if not s:
-        return ""
-    if not s.lower().endswith(FONT_EXT):
-        raise ValueError(f"{field_name} 仅支持 {', '.join(FONT_EXT)} 字体文件")
-    p = Path(s).expanduser()
-    if not p.is_file():
-        raise ValueError(f"{field_name} 不存在：{s}")
-    return str(p)
+def _font_path(v, field_name: str, extensions: tuple[str, ...] = FONT_EXT) -> str:
+    """接受内置预设或本机字体文件；空串表示默认 Noto。"""
+    return normalize_font_value(v, field_name, extensions)
 
 
-def coerce_theme(patch: dict, base: ReportTheme | None = None) -> ReportTheme:
+def coerce_theme(patch: dict, base: ReportTheme | None = None,
+                 *, animated: bool = False) -> ReportTheme:
     """把前端/JSON 来的松散 dict 校验合并为 ReportTheme。
 
     所有非法值直接抛 ValueError（中文信息），由 API 层回显给用户。
-    base=None 时以内置默认深色主题为底。
+    base=None 时以内置默认深色主题为底。动态播放器额外接受 WOFF / WOFF2。
     """
     if not isinstance(patch, dict):
         raise ValueError("主题配置必须是 JSON 对象")
@@ -252,9 +249,12 @@ def coerce_theme(patch: dict, base: ReportTheme | None = None) -> ReportTheme:
         if k in patch and patch[k] is not None:
             kw[k] = _hex_color(patch[k])
 
+    font_extensions = ANIMATED_FONT_EXT if animated else FONT_EXT
     for k in ("font_regular", "font_bold"):
         if k in patch:
-            kw[k] = _font_path(patch[k], "常规字体" if k == "font_regular" else "粗体字体")
+            kw[k] = _font_path(
+                patch[k], "常规字体" if k == "font_regular" else "粗体字体",
+                font_extensions)
 
     if patch.get("font_scale") is not None:
         try:
@@ -347,8 +347,9 @@ def coerce_theme(patch: dict, base: ReportTheme | None = None) -> ReportTheme:
 class ThemeStore:
     """战报主题的读写入口；配置损坏时回退默认且不阻断服务。"""
 
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(self, path: Path | None = None, *, animated: bool = False) -> None:
         self.path = path or THEME_FILE
+        self.animated = animated
         self.theme = self._load()
 
     def _load(self) -> ReportTheme:
@@ -357,9 +358,23 @@ class ThemeStore:
             return ReportTheme()
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-            return coerce_theme(raw)
+            if self.animated and isinstance(raw, dict):
+                # 字体是本机资源，移动或卸载不应连带丢掉颜色、排序等全部主题。
+                raw = dict(raw)
+                for key in ("font_regular", "font_bold"):
+                    value = raw.get(key)
+                    if not value:
+                        raw[key] = ""
+                        continue
+                    try:
+                        raw[key] = _font_path(
+                            value, key, ANIMATED_FONT_EXT)
+                    except ValueError as exc:
+                        _log.warning("动态主题中的字体不可用，该字重回退 Noto：%s", exc)
+                        raw[key] = ""
+            return coerce_theme(raw, animated=self.animated)
         except (json.JSONDecodeError, OSError, ValueError):
-            # 配置损坏不应阻断服务/战报生成：回退默认
+            # 其他配置损坏不应阻断服务/战报生成：回退默认
             return ReportTheme()
 
     def save(self, theme: ReportTheme) -> None:
@@ -369,7 +384,7 @@ class ThemeStore:
 
     def update(self, patch: dict) -> ReportTheme:
         """在当前主题基础上合并 patch，校验后保存并返回。"""
-        theme = coerce_theme(patch, self.theme)
+        theme = coerce_theme(patch, self.theme, animated=self.animated)
         self.save(theme)
         return theme
 

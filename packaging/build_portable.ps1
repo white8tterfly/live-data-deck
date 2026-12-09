@@ -72,14 +72,14 @@ try {
 } finally { $arc.Dispose(); $fs.Close() }
 
 # zip 内容自检：确认没混进 .py 源码 / settings.json / .env / 反斜杠条目，
-# 并核对 exe、使用说明、LICENSE、NOTICE、web/index.html 这几个必需项齐全
+# 并核对 exe、使用说明、LICENSE、NOTICE、web/index.html 和内置字体许可齐全
 Write-Host "[4/5] 内容自检..." -ForegroundColor Cyan
 $z = [System.IO.Compression.ZipFile]::OpenRead($zip)
 try {
     $names = $z.Entries.FullName
     $leak = $names | Where-Object { $_ -match '\.py$' -or $_ -match 'settings\.json' -or $_ -match '\\' -or $_ -match '\.env$' }
     if ($leak) { throw "zip 自检失败，存在源码/配置/反斜杠条目：$($leak -join ', ')" }
-    foreach ($m in @("$pkgName/$appName.exe", "$pkgName/使用说明.txt", "$pkgName/LICENSE", "$pkgName/NOTICE", "$pkgName/_internal/web/index.html")) {
+    foreach ($m in @("$pkgName/$appName.exe", "$pkgName/使用说明.txt", "$pkgName/LICENSE", "$pkgName/NOTICE", "$pkgName/_internal/web/index.html", "$pkgName/_internal/fonts/NotoSansSC-wght.ttf", "$pkgName/_internal/fonts/OFL.txt", "$pkgName/_internal/fonts/SmileySans-Oblique.ttf", "$pkgName/_internal/fonts/SmileySans-OFL.txt", "$pkgName/_internal/fonts/ZCOOLQingKeHuangYou-Regular.ttf", "$pkgName/_internal/fonts/ZCOOLQingKeHuangYou-OFL.txt", "$pkgName/_internal/fonts/ZCOOLKuaiLe-Regular.ttf", "$pkgName/_internal/fonts/ZCOOLKuaiLe-OFL.txt")) {
         if ($names -notcontains $m) { throw "zip 自检失败，缺少 $m" }
     }
     Write-Host ("  自检通过：{0} 个条目，{1:N1} MB" -f $names.Count, ((Get-Item $zip).Length / 1MB)) -ForegroundColor Green

@@ -19,6 +19,7 @@ const $$ = (s) => Array.from(document.querySelectorAll(s));
 
 const state = {
   view: 'dashboard',
+  fontPresets: null,
   rooms: [], totals: {}, settings: {},
   recording: false, runningCount: 0, liveCount: 0, connectedCount: 0,
   videoActiveCount: 0, videoArmedCount: 0,
@@ -59,6 +60,147 @@ const fmt = {
   esc: (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
     { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
 };
+
+const FONT_FALLBACKS = '"Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", sans-serif';
+const FONT_CUSTOM = '__custom__';
+const FONT_SYSTEM = '__system__';
+const uiFontState = { value: null, loading: null, cssFamily: FONT_FALLBACKS };
+const dsFontState = { key: null, loading: null };
+
+function fontOptions(presets, { includeSystem = false, includeEmpty = false } = {}) {
+  const items = [];
+  if (includeEmpty) items.push({ key: '', label: 'Noto Sans SC（默认，内置）' });
+  items.push(...(presets || []).filter((f) => !(includeEmpty && f.key === 'noto')));
+  if (includeSystem) items.push({ key: FONT_SYSTEM, label: '仅使用系统已安装字体（不附带文件）' });
+  items.push({ key: FONT_CUSTOM, label: '自定义本机字体文件…' });
+  return items.map((f) => `<option value="${fmt.esc(f.key)}">${fmt.esc(f.label)}</option>`).join('');
+}
+
+function isPresetValue(value) {
+  return !!value && (state.fontPresets || []).some((f) => f.key === value);
+}
+
+function presetFamily(value) {
+  return (state.fontPresets || []).find((f) => f.key === value)?.family || '';
+}
+
+function setFontPicker(presetSel, pathInput, value,
+                       { emptyNoto = false, includeSystem = false, fonts = null } = {}) {
+  if (!presetSel.options.length) {
+    presetSel.innerHTML = fontOptions(fonts || state.fontPresets, {
+      includeEmpty: emptyNoto, includeSystem,
+    });
+  }
+  const normalized = emptyNoto && value === 'noto' ? '' : value;
+  const known = [...presetSel.options].some((o) => o.value === normalized);
+  const preset = known ? normalized : (emptyNoto && !normalized ? '' : FONT_CUSTOM);
+  presetSel.value = preset;
+  pathInput.value = preset === FONT_CUSTOM ? (value || '') : '';
+  syncFontPicker(presetSel, pathInput);
+}
+
+function syncFontPicker(presetSel, pathInput) {
+  const custom = presetSel.value === FONT_CUSTOM;
+  pathInput.hidden = !custom;
+  const label = pathInput.closest('label');
+  if (label) label.hidden = !custom;
+}
+
+function fontPickerValue(presetSel, pathInput) {
+  if (presetSel.value === FONT_CUSTOM) return pathInput.value.trim();
+  return presetSel.value;
+}
+
+function bindFontPicker(presetSel, pathInput, onChange) {
+  presetSel.addEventListener('change', () => {
+    syncFontPicker(presetSel, pathInput);
+    if (onChange) onChange();
+  });
+  if (onChange) pathInput.addEventListener('input', onChange);
+}
+
+function uiFontStack() {
+  return uiFontState.cssFamily;
+}
+window.LDDUiFontStack = uiFontStack;
+
+function canvasFont(weight, size) {
+  return `${weight} ${size}px ${uiFontStack()}`;
+}
+
+async function ensureFontPresets() {
+  if (state.fontPresets) return state.fontPresets;
+  try {
+    const r = await api('/api/fonts/presets');
+    state.fontPresets = r.fonts || [];
+  } catch (err) {
+    state.fontPresets = [
+      { key: 'noto', label: 'Noto Sans SC（内置）', family: 'Noto Sans SC' },
+      { key: 'yahei', label: '微软雅黑（本机系统字体）', family: 'Microsoft YaHei', system: true },
+      { key: 'smiley', label: '得意黑（内置）', family: 'Smiley Sans' },
+      { key: 'qingke', label: '站酷庆科黄油体（内置）', family: 'ZCOOL QingKe HuangYou' },
+      { key: 'kuaile', label: '站酷快乐体（内置）', family: 'ZCOOL KuaiLe' },
+    ];
+  }
+  return state.fontPresets;
+}
+
+async function loadUiFont(value) {
+  const next = value || '';
+  if (uiFontState.value === next && uiFontState.loading) return uiFontState.loading;
+  if (uiFontState.value === next && uiFontState.applied) return;
+  uiFontState.value = next;
+  const task = (async () => {
+    let family = FONT_FALLBACKS;
+    if (next !== 'yahei') {
+      if (!next || next === 'noto') {
+        family = `"LDDUiNoto", ${FONT_FALLBACKS}`;
+        await loadBrowserFont('/api/fonts/preset/noto', 'LDDUiNoto', '100 900');
+      } else if (isPresetValue(next)) {
+        const preset = (state.fontPresets || []).find((f) => f.key === next);
+        if (preset && !preset.system) {
+          family = `"LDDUi${next}", ${FONT_FALLBACKS}`;
+          await loadBrowserFont(`/api/fonts/preset/${encodeURIComponent(next)}`, `LDDUi${next}`);
+        } else if (preset) {
+          family = `"${preset.family}", ${FONT_FALLBACKS}`;
+        }
+      } else {
+        family = `"LDDUiCustom", ${FONT_FALLBACKS}`;
+        await loadBrowserFont('/api/fonts/ui-file', 'LDDUiCustom');
+      }
+    } else if (next === 'yahei') {
+      family = `"Microsoft YaHei UI", "Microsoft YaHei", ${FONT_FALLBACKS}`;
+    }
+    if (uiFontState.value !== next) return;
+    uiFontState.cssFamily = family;
+    document.documentElement.style.setProperty('--font', family);
+    uiFontState.applied = true;
+  })();
+  uiFontState.loading = task;
+  try { await task; } finally { if (uiFontState.loading === task) uiFontState.loading = null; }
+  return task;
+}
+
+const browserFontFaces = new Map();
+
+async function loadBrowserFont(url, family, weight = 'normal') {
+  if (!document.fonts) return;
+  try {
+    const old = browserFontFaces.get(family);
+    if (old) document.fonts.delete(old);
+    const face = new FontFace(family, `url("${url}")`, { weight });
+    await face.load();
+    document.fonts.add(face);
+    browserFontFaces.set(family, face);
+  } catch (err) {
+    // 字体加载失败时保留中文系统回退，不阻断页面操作。
+  }
+}
+
+function applyUiFontFromSettings(settings) {
+  const value = settings && typeof settings.ui_font === 'string' ? settings.ui_font : '';
+  if (value !== uiFontState.value) loadUiFont(value);
+}
 
 function toast(msg, kind = 'info', ms = 3200) {
   const el = document.createElement('div');
@@ -197,6 +339,7 @@ const TITLES = { dashboard: '仪表盘', stream: '实时弹幕', rooms: '房间�
 
 /* 切换主视图：更新导航高亮与页面标题，并按视图触发对应渲染 */
 function showView(name) {
+  const previousView = state.view;
   state.view = name;
   $$('.nav-item').forEach((a) => a.classList.toggle('active', a.dataset.view === name));
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
@@ -210,7 +353,8 @@ function showView(name) {
   if (name === 'analysis') { initAnalysisView(); loadCared(); }
   if (name === 'logs') renderLogs(true);
   if (name === 'settings') {
-    fillSettings(); loadTheme(); loadAth(); loadDs();
+    if (previousView !== 'settings') fillSettings();
+    loadTheme(); loadAth(); loadDs();
     const about = document.querySelector('.settings-tabpanel[data-panel="about"]');
     if (about && about.classList.contains('active')) loadUpdateStatus({ silent: true });
   }
@@ -230,7 +374,7 @@ function navTo(name) {
 function closeGuard() { $('#settingsGuardMask').hidden = true; pendingView = null; }
 $('#guardStay').addEventListener('click', closeGuard);
 $('#guardDiscard').addEventListener('click', () => {
-  fillSettings();               // 恢复为已保存的值
+  discardAllSettings();
   const target = pendingView; closeGuard(); showView(target);
 });
 $('#guardSave').addEventListener('click', async () => {
@@ -377,6 +521,7 @@ function applyState(s) {
   state.rooms = s.rooms || [];
   state.totals = s.totals || {};
   state.settings = s.settings || {};
+  applyUiFontFromSettings(state.settings);
   state.recording = s.recording;
   state.runningCount = s.running_count;
   state.liveCount = s.live_count;
@@ -2728,7 +2873,7 @@ function pvSpawn(msg, abs, ctx) {
   } else if (msg.type === 'gift' && msg.uname) {
     text = `${msg.uname} ${msg.text}`;
   }
-  ctx.font = `600 ${fs}px ${PV_FONT}`;
+  ctx.font = canvasFont(600, fs);
   const tw = ctx.measureText(text).width;
   const lineH = fs * 1.45;
   const lanes = Math.max(1, Math.floor((pvState.ch - 10) / lineH));
@@ -2746,8 +2891,6 @@ function pvSpawn(msg, abs, ctx) {
     type: msg.type, color: msg.color,
   });
 }
-
-const PV_FONT = 'system-ui, -apple-system, "Microsoft YaHei", sans-serif';
 
 /* 每帧推进：投放到期弹幕、按当前时刻计算横移位置并重绘 */
 function pvFrame() {
@@ -2772,7 +2915,7 @@ function pvFrame() {
     const p = (abs - it.startAbs) / PV_LIFE;
     const x = W - p * (W + it.tw);
     const y = 8 + it.lane * it.fs * 1.45 + it.fs;
-    ctx.font = `600 ${it.fs}px ${PV_FONT}`;
+    ctx.font = canvasFont(600, it.fs);
     ctx.lineWidth = Math.max(2, it.fs / 7);
     ctx.strokeStyle = 'rgba(0,0,0,.72)';
     ctx.strokeText(it.text, x, y);
@@ -3118,10 +3261,10 @@ const SETTINGS_TAB_HINT = {
   base: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
   record: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
   video: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
-  ds: '弹幕样式在本页独立即时保存，与上方的统一保存无关',
+  ds: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒；预览不会写入后端',
   ai: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
-  theme: '静态自动战报随页面底部统一保存；静态样式在本页独立保存，与统一保存无关',
-  animated: '动态自动战报随页面底部统一保存；动态配色与内容在本页独立保存，不影响静态 PNG',
+  theme: '本页修改统一保存：自动报告与静态战报样式都在底部保存；预览不会写入后端',
+  animated: '本页修改统一保存：自动报告与动态战报样式都在底部保存，不影响静态 PNG',
   about: '更新检查只访问 GitHub / Gitee 公开的版本信息；升级包必须通过 SHA256 校验才会安装',
 };
 /* 弹幕样式实时预览的运行状态（var 声明避免本 IIFE 执行时的 TDZ 问题） */
@@ -3159,6 +3302,8 @@ function fillSettings() {
   $('#setSess').placeholder = s.sessdata_set
     ? '已配置，留空保存则保持不变' : '粘贴 SESSDATA 值；游客模式可留空但稳定性较差';
   $('#setSalt').value = s.anon_salt || '';
+  setFontPicker($('#setUiFontPreset'), $('#setUiFontFile'), s.ui_font || '',
+                { emptyNoto: true });
   $('#setDataDir').value = s.data_dir || '';
   $('#dataDirEff').textContent = s.data_dir_effective || '—';
   $('#setLogDir').value = s.log_dir || '';
@@ -3222,17 +3367,95 @@ function fillSettings() {
   setSettingsDirty(false);
 }
 
-/* 设置页统一保存 */
+/* 设置页统一保存：常规设置与三类样式分别记录，最后共用底部保存条。 */
 let settingsDirty = false;
-/* 设置脏状态开关：控制底部保存条的显隐 */
-function setSettingsDirty(v) {
-  settingsDirty = !!v;
+const sectionDirty = { settings: false, theme: false, animated: false, ds: false };
+const savedStyles = { theme: null, animated: null, ds: null };
+let settingsSaving = false;
+
+function updateDirtyBar() {
+  settingsDirty = Object.values(sectionDirty).some(Boolean);
   const bar = $('#settingsDirtyBar');
   if (bar) bar.hidden = !settingsDirty;
   if (!settingsDirty) $('#saveResult').textContent = '';
 }
 
-const SETTINGS_FIELDS = ['#setSess', '#setSalt', '#setDataDir', '#setLogDir',
+function setSettingsDirty(v) {
+  sectionDirty.settings = !!v;
+  updateDirtyBar();
+}
+
+function cloneStyle(value) {
+  return value ? JSON.parse(JSON.stringify(value)) : value;
+}
+
+function stableStyleJSON(value) {
+  if (Array.isArray(value)) return `[${value.map(stableStyleJSON).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((key) =>
+      `${JSON.stringify(key)}:${stableStyleJSON(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function rememberSavedStyle(kind, theme) {
+  savedStyles[kind] = cloneStyle(theme);
+  sectionDirty[kind] = false;
+  updateDirtyBar();
+}
+
+function markStyleDirty(kind) {
+  const saved = savedStyles[kind];
+  if (!saved) return;
+  let current;
+  if (kind === 'theme') current = collectTheme();
+  else if (kind === 'animated') current = collectAth();
+  else current = collectDs();
+  const savedComparable = {};
+  Object.keys(current).forEach((key) => { savedComparable[key] = saved[key]; });
+  sectionDirty[kind] = stableStyleJSON(current) !== stableStyleJSON(savedComparable);
+  updateDirtyBar();
+}
+
+function bindStyleDirty(kind, selectors) {
+  selectors.forEach((selector) => {
+    const el = $(selector);
+    if (!el) return;
+    el.addEventListener('input', () => markStyleDirty(kind));
+    el.addEventListener('change', () => markStyleDirty(kind));
+  });
+}
+
+bindStyleDirty('theme', ['.settings-tabpanel[data-panel="theme"] .panel']);
+bindStyleDirty('animated', ['.settings-tabpanel[data-panel="animated"] .panel']);
+bindStyleDirty('ds', [
+  '.settings-tabpanel[data-panel="ds"] .ds-form',
+]);
+
+function restoreSavedStyle(kind) {
+  const saved = savedStyles[kind];
+  if (!saved) return;
+  if (kind === 'theme') {
+    thData.theme = cloneStyle(saved);
+    fillTheme();
+  } else if (kind === 'animated') {
+    athData.theme = cloneStyle(saved);
+    fillAth();
+  } else {
+    dsData.style = cloneStyle(saved);
+    fillDs();
+    applyDsStatic();
+  }
+  sectionDirty[kind] = false;
+}
+
+function discardAllSettings() {
+  fillSettings();
+  Object.keys(savedStyles).forEach(restoreSavedStyle);
+  updateDirtyBar();
+}
+
+const SETTINGS_FIELDS = ['#setSess', '#setSalt', '#setUiFontFile', '#setDataDir', '#setLogDir',
   '#swAutoReport', '#setReportDir', '#setReportHook',
   '#swAutoAnimatedReport', '#swAutoAnimatedMp4', '#setAnimatedReportDir',
   '#setAnimatedReportHook', '#setAnimatedMp4Hook',
@@ -3249,6 +3472,15 @@ SETTINGS_FIELDS.forEach((sel) => {
 });
 document.querySelectorAll('input[name="llmMode"]').forEach((el) =>
   el.addEventListener('change', () => setSettingsDirty(true)));
+$('#setUiFontPreset').addEventListener('change', () => {
+  syncFontPicker($('#setUiFontPreset'), $('#setUiFontFile'));
+  setSettingsDirty(true);
+});
+
+$$('.th-font-preset, .ath-font-preset').forEach((select) => {
+  select.addEventListener('change', () => markStyleDirty(
+    select.classList.contains('ath-font-preset') ? 'animated' : 'theme'));
+});
 
 /* 收集表单为设置补丁（密码类留空=不修改） */
 function collectSettingsPatch() {
@@ -3257,6 +3489,7 @@ function collectSettingsPatch() {
   const llmMode = (document.querySelector('input[name="llmMode"]:checked') || {}).value || 'A';
   const patch = {
     anon_salt: $('#setSalt').value.trim(),
+    ui_font: fontPickerValue($('#setUiFontPreset'), $('#setUiFontFile')),
     data_dir: $('#setDataDir').value.trim(),
     log_dir: $('#setLogDir').value.trim(),
     auto_report: $('#swAutoReport').checked,
@@ -3297,26 +3530,123 @@ function collectSettingsPatch() {
   return patch;
 }
 
-/* 提交设置补丁并保存；成功后用服务端返回值重置表单 */
+/* 提交所有有改动的设置分区。某个分区失败不回滚其他已成功分区，
+   但失败项继续留在表单和 dirtybar 中，避免用户以为全部保存成功。 */
 async function saveSettings() {
-  $('#saveResult').textContent = '保存中…';
-  try {
-    const saved = await api('/api/settings', { method: 'PUT', body: collectSettingsPatch() });
-    state.settings = saved || state.settings;
-    fillSettings();          // 用服务端最终值重置表单 + 清除脏状态
-    updateVideoDirEff();
-    setSettingsDirty(false);
-    toast('设置已保存；切片开关与目录在下播时按最新值执行', 'ok', 3600);
+  if (settingsSaving) return false;
+  Object.keys(savedStyles).forEach((kind) => {
+    if (savedStyles[kind]) markStyleDirty(kind);
+  });
+  if (!settingsDirty) {
+    $('#saveResult').textContent = '没有需要保存的修改';
     return true;
-  } catch (err) {
-    $('#saveResult').textContent = '❌ ' + err.message;
-    toast(err.message, 'err');
+  }
+  const invalidColors = [
+    ['theme', '#thColors', '#thResult'],
+    ['animated', '#athColors', '#athResult'],
+  ];
+  for (const [kind, container, result] of invalidColors) {
+    if (sectionDirty[kind] && $$(`${container} .th-hex.bad`).length) {
+      const message = '存在不合法的颜色值，应为 #RRGGBB 格式';
+      $(result).textContent = `保存失败：${message}`;
+      $(`${container} .th-hex.bad`)[0].focus();
+      $('#saveResult').textContent = `❌ ${message}`;
+      toast(message, 'err');
+      return false;
+    }
+  }
+  if (sectionDirty.animated) {
+    const duration = Number($('#athDuration').value);
+    if (!Number.isFinite(duration) || duration < 8 || duration > 120) {
+      const message = '动态总时长需在 8–120 秒之间';
+      $('#athResult').textContent = `保存失败：${message}`;
+      $('#athDuration').focus();
+      $('#saveResult').textContent = `❌ ${message}`;
+      toast(message, 'err');
+      return false;
+    }
+  }
+  settingsSaving = true;
+  const saveButton = $('#btnSaveSettings');
+  saveButton.disabled = true;
+  $('#saveResult').textContent = '保存中…';
+  const failures = [];
+  let savedAny = false;
+  const tasks = [];
+
+  if (sectionDirty.settings) {
+    tasks.push((async () => {
+      try {
+        const saved = await api('/api/settings', {
+          method: 'PUT', body: collectSettingsPatch()
+        });
+        state.settings = saved || state.settings;
+        applyUiFontFromSettings(state.settings);
+        fillSettings();
+        updateVideoDirEff();
+        savedAny = true;
+      } catch (err) {
+        failures.push(`常规设置：${err.message}`);
+      }
+    })());
+  }
+
+  const styleTasks = [
+    ['theme', '/api/report-theme', collectTheme, (result) => {
+      thData.theme = result.theme;
+      fillTheme();
+      $('#thResult').textContent = '已保存，重新生成战报即按新样式渲染';
+    }],
+    ['animated', '/api/animated-report-theme', collectAth, (result) => {
+      athData.theme = result.theme;
+      fillAth();
+      $('#athResult').textContent = '已保存；新生成的动态战报使用这套配置';
+    }],
+    ['ds', '/api/danmaku-style', collectDs, (result) => {
+      dsData.style = result.style;
+      fillDs();
+      applyDsStatic();
+      $('#dsResult').textContent = '已保存，之后生成 / 重新生成的字幕立即采用';
+    }],
+  ];
+
+  styleTasks.forEach(([kind, url, collect, apply]) => {
+    if (!sectionDirty[kind] || !savedStyles[kind]) return;
+    tasks.push((async () => {
+      try {
+        const result = await api(url, { method: 'PUT', body: collect() });
+        apply(result);
+        rememberSavedStyle(kind, kind === 'ds' ? result.style : result.theme);
+        savedAny = true;
+      } catch (err) {
+        const label = kind === 'theme' ? '静态战报'
+          : kind === 'animated' ? '动态战报' : '弹幕样式';
+        failures.push(`${label}：${err.message}`);
+        const target = kind === 'theme' ? '#thResult'
+          : kind === 'animated' ? '#athResult' : '#dsResult';
+        $(target).textContent = `保存失败：${err.message}`;
+      }
+    })());
+  });
+
+  await Promise.all(tasks);
+  settingsSaving = false;
+  saveButton.disabled = false;
+  updateDirtyBar();
+  if (failures.length) {
+    $('#saveResult').textContent = `❌ ${failures.join('；')}`;
+    toast(failures[0], 'err', 6000);
+    if (savedAny) toast('其他已成功保存；失败项仍保留在表单中', 'info', 4200);
     return false;
   }
+  $('#saveResult').textContent = '';
+  toast(savedAny ? '配置已保存；新生成的战报与字幕使用最新样式' : '没有需要保存的修改',
+        'ok', 3600);
+  return true;
 }
 $('#btnSaveSettings').addEventListener('click', saveSettings);
 $('#btnDiscardSettings').addEventListener('click', () => {
-  fillSettings();
+  discardAllSettings();
   toast('已放弃未保存的修改', 'ok');
 });
 
@@ -3770,7 +4100,7 @@ function qrPollLoop() {
       setTimeout(qrClose, r.env_override ? 5000 : 1000);
       toast(r.env_override
         ? '扫码凭证已保存，但环境变量 SESSDATA 仍在覆盖；请删除该变量后重启服务'
-        : '登录凭证已保存；页面上的其他未保存设置仍需点「保存全部设置」',
+        : '登录凭证已保存；页面上的其他未保存设置仍需点底部「保存配置」',
       r.env_override ? 'warn' : 'ok', r.env_override ? 6500 : 4200);
       return;
     }
@@ -4031,9 +4361,14 @@ let thData = null;
 
 /* 拉取战报样式；失败不阻断设置页其它功能 */
 async function loadTheme() {
-  try { thData = await api('/api/report-theme'); }
+  if (thData) return;
+  try {
+    thData = await api('/api/report-theme');
+    if (thData.meta?.fonts?.length) state.fontPresets = thData.meta.fonts;
+  }
   catch (err) { return; }  // 加载失败不阻断设置页其它功能
   fillTheme();
+  rememberSavedStyle('theme', thData.theme);
 }
 
 /* 规范化为大写 #RRGGBB（3 位缩写自动补全） */
@@ -4089,6 +4424,7 @@ function rebuildThSizeOptions(adoptDefault) {
 
 $('#thOrientation').addEventListener('change', () => {
   rebuildThSizeOptions(true);
+  markStyleDirty('theme');
   toast('已切换画布方向，宽度与每行卡片数换为该方向推荐值，可先「生成预览」查看', 'ok');
 });
 
@@ -4111,8 +4447,15 @@ function fillTheme() {
   const fsOpt = Array.from(fsSel.options)
     .find((o) => Number(o.value) === Number(theme.font_scale));
   fsSel.value = fsOpt ? fsOpt.value : '1.0';
-  $('#thFontRegular').value = theme.font_regular || '';
-  $('#thFontBold').value = theme.font_bold || '';
+  const thFonts = meta.fonts && meta.fonts.length ? meta.fonts : state.fontPresets;
+  for (const [presetSel, pathInput, field] of [
+    ['#thFontRegularPreset', '#thFontRegular', 'font_regular'],
+    ['#thFontBoldPreset', '#thFontBold', 'font_bold'],
+  ]) {
+    $(presetSel).innerHTML = fontOptions(thFonts, { includeEmpty: true });
+    setFontPicker($(presetSel), $(pathInput), theme[field] || '',
+                   { emptyNoto: true });
+  }
   $('#thBrand').value = theme.brand || '';
   $('#thFooter').value = theme.footer_note || '';
   $('#thShowCover').checked = theme.show_cover !== false;
@@ -4127,7 +4470,7 @@ function fillTheme() {
       <span>${c.label}</span>
     </label>`).join('');
   renderThSections();
-  $('#thResult').textContent = '';
+  if (savedStyles.theme) $('#thResult').textContent = '';
 }
 
 /* 渲染战报区块顺序行：显隐开关 + 上移 / 下移 */
@@ -4165,8 +4508,8 @@ function collectTheme() {
   $$('#thColors [data-th-color]').forEach((inp) => {
     t[inp.dataset.thColor] = normHex(inp.value);
   });
-  t.font_regular = $('#thFontRegular').value.trim();
-  t.font_bold = $('#thFontBold').value.trim();
+  t.font_regular = fontPickerValue($('#thFontRegularPreset'), $('#thFontRegular'));
+  t.font_bold = fontPickerValue($('#thFontBoldPreset'), $('#thFontBold'));
   t.font_scale = Number($('#thFontScale').value);
   t.orientation = $('#thOrientation').value || 'portrait';
   t.width = Number($('#thWidth').value);
@@ -4218,6 +4561,7 @@ $('#thSections').addEventListener('click', (e) => {
   if (i < 0 || j < 0 || j >= arr.length) return;
   [arr[i], arr[j]] = [arr[j], arr[i]];
   renderThSections();
+  markStyleDirty('theme');
 });
 
 // 配色预设（仅覆盖 12 个颜色，字体/排版/开关保持当前编辑态）
@@ -4235,35 +4579,16 @@ $$('.th-toolbar').forEach((bar) => bar.addEventListener('click', (e) => {
     inp.value = normHex(preset[inp.dataset.thHex]);
     inp.classList.remove('bad');
   });
-  toast(`已套用${b.dataset.thPreset === 'light' ? '浅色' : '深色'}配色，确认后点击「保存样式」`, 'ok');
+  markStyleDirty('theme');
+  toast(`已套用${b.dataset.thPreset === 'light' ? '浅色' : '深色'}配色，点击页面底部「保存配置」后生效`, 'ok');
 }));
 
-$('#btnThSave').addEventListener('click', async () => {
-  if ($$('#thColors .th-hex.bad').length) {
-    return toast('存在不合法的颜色值，应为 #RRGGBB 格式', 'err');
-  }
-  $('#thResult').textContent = '保存中…';
-  try {
-    const r = await api('/api/report-theme',
-      { method: 'PUT', body: collectTheme() });
-    thData.theme = r.theme;
-    fillTheme();
-    $('#thResult').textContent = '✅ 已保存，重新生成战报即按新样式渲染';
-    toast('战报样式已保存', 'ok');
-  } catch (err) {
-    $('#thResult').textContent = '❌ ' + err.message;
-    toast(err.message, 'err');
-  }
-});
-
-$('#btnThReset').addEventListener('click', async () => {
-  try {
-    const r = await api('/api/report-theme', { method: 'DELETE' });
-    thData.theme = r.theme;
-    fillTheme();
-    $('#thResult').textContent = '已恢复并保存为默认样式';
-    toast('已恢复默认战报样式', 'ok');
-  } catch (err) { toast(err.message, 'err'); }
+$('#btnThReset').addEventListener('click', () => {
+  if (!thData?.defaults) return toast('默认样式尚未加载完成', 'err');
+  thData.theme = cloneStyle(thData.defaults);
+  fillTheme();
+  markStyleDirty('theme');
+  $('#thResult').textContent = '已填入默认样式，点击页面底部「保存配置」后生效';
 });
 
 /* 请求后端渲染样式预览图，展示并滚入视口 */
@@ -4347,11 +4672,12 @@ function dsPanelActive() {
 
 /* 拉取弹幕样式（整轮页面只拉一次）并填充表单，必要时补启预览 */
 async function loadDs() {
-  if (!dsData) {   // 保存/恢复后本地即最新，整轮页面只拉一次
+  if (!dsData) {   // 保存 / 放弃后使用本地快照，整轮页面只拉一次
     try { dsData = await api('/api/danmaku-style'); }
     catch (err) { return; }
     fillDs();
     applyDsStatic();
+    rememberSavedStyle('ds', dsData.style);
   }
   /* 子标签被记忆为 ds 时，脚本加载期的 restoreSettingsTab 会在 dsData 就绪前调用
      startDsPreview() 并直接返回；此处补启，否则滚动弹幕的定时器永远不会启动 */
@@ -4374,7 +4700,18 @@ function fillDs() {
   $('#dsManualBox').classList.toggle('disabled', style.canvas_mode !== 'manual');
   $('#dsCanvasW').value = style.canvas_w;
   $('#dsCanvasH').value = style.canvas_h;
+  const dsFonts = meta.fonts && meta.fonts.length ? meta.fonts : state.fontPresets;
+  $('#dsFontPreset').innerHTML = fontOptions(dsFonts, { includeSystem: true });
+  const fontFile = style.font_file || '';
+  const knownFont = [...$('#dsFontPreset').options].some((o) => o.value === fontFile);
+  const presetValue = knownFont ? fontFile
+    : (fontFile ? FONT_CUSTOM : FONT_SYSTEM);
+  $('#dsFontPreset').value = presetValue;
+  $('#dsFontFile').value = fontFile && presetValue === FONT_CUSTOM ? fontFile : '';
   $('#dsFontFamily').value = style.font_family;
+  $('#dsFontFamily').dataset.touched = '1';
+  syncDsFontControls(true);
+  loadDsBrowserFont(style);
   dsFillSelect($('#dsFontScale'), meta.font_scales, style.font_scale);
   dsFillSelect($('#dsOutline'), meta.outlines, style.outline);
   dsFillSelect($('#dsSpeed'), meta.speeds, style.speed);
@@ -4405,6 +4742,82 @@ const DS_SC_FIELDS = [
   ['sc_font_scale', '#dsScFontScale'],
   ['sc_opacity', '#dsScOpacity'],
 ];
+
+function dsFontValue() {
+  const preset = $('#dsFontPreset').value;
+  if (preset === FONT_CUSTOM) return $('#dsFontFile').value.trim();
+  if (preset === FONT_SYSTEM) return '';
+  return preset;
+}
+
+function syncDsFontControls(preserveCustomName = false) {
+  const preset = $('#dsFontPreset').value;
+  const custom = preset === FONT_CUSTOM;
+  $('#dsFontFile').hidden = !custom;
+  const fileLabel = $('#dsFontFile').closest('label');
+  if (fileLabel) fileLabel.hidden = !custom;
+  $('#dsFontFamily').readOnly = preset !== FONT_SYSTEM;
+  $('#dsFontFamilyLabel').classList.toggle('muted', preset !== FONT_SYSTEM);
+  if (preset && preset !== FONT_CUSTOM && preset !== FONT_SYSTEM) {
+    const option = $('#dsFontPreset').selectedOptions[0];
+    $('#dsFontFamily').value = presetFamily(preset)
+      || (preset === 'noto' ? 'Noto Sans SC'
+        : preset === 'yahei' ? 'Microsoft YaHei'
+          : preset === 'smiley' ? 'Smiley Sans'
+            : preset === 'qingke' ? 'ZCOOL QingKe HuangYou'
+              : preset === 'kuaile' ? 'ZCOOL KuaiLe'
+                : option?.textContent || 'Noto Sans SC');
+  }
+  if (custom && !preserveCustomName && !$('#dsFontFamily').dataset.touched) {
+    $('#dsFontFamily').value = '';
+  }
+}
+
+async function loadDsBrowserFont(style) {
+  const source = style.font_file || '';
+  const key = source || `system:${style.font_family}`;
+  dsFontState.key = key;
+  if (!source || source === 'yahei') return;
+  if (source && source !== FONT_CUSTOM && source !== FONT_SYSTEM) {
+    const preset = (state.fontPresets || []).find((f) => f.key === source);
+    if (preset?.system) return;
+    await loadBrowserFont(`/api/fonts/preset/${encodeURIComponent(source)}`, 'LDDDsPreview');
+  } else {
+    await loadBrowserFont('/api/fonts/danmaku-file', 'LDDDsPreview');
+  }
+  if (dsFontState.key === key) applyDsStatic();
+}
+
+function dsPreviewFont() {
+  const style = dsData ? dsData.style : {};
+  const source = $('#dsFontPreset') && $('#dsFontPreset').value;
+  if (source && source !== FONT_CUSTOM && source !== FONT_SYSTEM) {
+    if (source === 'yahei') return `"${presetFamily(source)}", ${FONT_FALLBACKS}`;
+    return `"LDDDsPreview", "${presetFamily(source)}", ${FONT_FALLBACKS}`;
+  }
+  const family = ($('#dsFontFamily').value || style.font_family || 'Noto Sans SC')
+    .replace(/["\\]/g, '');
+  return `"${family}", ${FONT_FALLBACKS}`;
+}
+
+$('#dsFontPreset').addEventListener('change', () => {
+  $('#dsFontFamily').dataset.touched = '';
+  syncDsFontControls();
+  applyDsStatic();
+  markStyleDirty('ds');
+  const source = $('#dsFontPreset').value;
+  if (source && source !== FONT_CUSTOM && source !== FONT_SYSTEM && source !== 'yahei') {
+    const key = `form:${source}`;
+    dsFontState.key = key;
+    loadBrowserFont(`/api/fonts/preset/${encodeURIComponent(source)}`, 'LDDDsPreview')
+      .then(() => { if (dsFontState.key === key) applyDsStatic(); });
+  }
+});
+$('#dsFontFamily').addEventListener('input', () => {
+  $('#dsFontFamily').dataset.touched = '1';
+  applyDsStatic();
+});
+$('#dsFontFile').addEventListener('input', applyDsStatic);
 
 /* 预览使用钳制后的值；保存保留原始输入，交给后端校验并回显中文错误 */
 function collectDsSc(forSave = false) {
@@ -4445,7 +4858,8 @@ function collectDs() {
     canvas_mode: modeEl ? modeEl.value : 'auto',
     canvas_w: Number.isFinite(w) ? w : 1920,
     canvas_h: Number.isFinite(h) ? h : 1080,
-    font_family: $('#dsFontFamily').value.trim() || 'Microsoft YaHei',
+    font_family: $('#dsFontFamily').value.trim(),
+    font_file: dsFontValue(),
     font_scale: Number($('#dsFontScale').value),
     outline: Number($('#dsOutline').value),
     speed: $('#dsSpeed').value,
@@ -4459,30 +4873,13 @@ function collectDs() {
   };
 }
 
-$('#btnDsSave').addEventListener('click', async () => {
-  $('#dsResult').textContent = '保存中…';
-  try {
-    const r = await api('/api/danmaku-style', { method: 'PUT', body: collectDs() });
-    dsData.style = r.style;
-    fillDs();
-    applyDsStatic();
-    $('#dsResult').textContent = '已保存，之后生成 / 重新生成的字幕立即采用';
-    toast('弹幕样式已保存', 'ok');
-  } catch (err) {
-    $('#dsResult').textContent = '保存失败：' + err.message;
-    toast(err.message, 'err');
-  }
-});
-
-$('#btnDsReset').addEventListener('click', async () => {
-  try {
-    const r = await api('/api/danmaku-style', { method: 'DELETE' });
-    dsData.style = r.style;
-    fillDs();
-    applyDsStatic();
-    $('#dsResult').textContent = '已恢复并保存为默认样式';
-    toast('已恢复默认弹幕样式', 'ok');
-  } catch (err) { toast(err.message, 'err'); }
+$('#btnDsReset').addEventListener('click', () => {
+  if (!dsData?.defaults) return toast('默认样式尚未加载完成', 'err');
+  dsData.style = cloneStyle(dsData.defaults);
+  fillDs();
+  applyDsStatic();
+  markStyleDirty('ds');
+  $('#dsResult').textContent = '已填入默认样式，点击页面底部「保存配置」后生效';
 });
 
 /* 「预览弹幕」：预览常驻在表单下方，点击后平滑滚入视口并高亮一次，避免用户手动拖到底部 */
@@ -4560,7 +4957,7 @@ function dsTick() {
     el.textContent = text;
     el.style.top = `${g.margin + lane * g.LH}px`;
     el.style.left = `${g.W}px`;
-    el.style.fontFamily = `"${st.font_family.replace(/["\\]/g, '')}", "Microsoft YaHei", sans-serif`;
+    el.style.fontFamily = dsPreviewFont();
     el.style.fontSize = `${g.S}px`;
     el.style.fontWeight = st.bold ? '700' : '400';
     el.style.color = (st.show_color && Math.random() > 0.35)
@@ -4598,7 +4995,7 @@ function applyDsStatic() {
     box.style.setProperty('--ds-fw', st.bold ? '700' : '400');
   }
   const sh = g ? dsTextShadow(st.outline, g.S) : '0 1px 1px #000';
-  const fam = `"${st.font_family.replace(/["\\]/g, '')}", "Microsoft YaHei", sans-serif`;
+  const fam = dsPreviewFont();
   const top = $('#dsFixedTop'), bot = $('#dsFixedBottom');
   top.hidden = !st.fixed_mode;
   bot.hidden = !st.fixed_mode;
@@ -4660,13 +5057,14 @@ function stopDsPreview() {
   $$('#dsPreview .ds-dm').forEach((el) => el.remove());
 }
 
-/* SC 布局复位只改本地表单，是否落盘仍由「保存弹幕样式」决定 */
+/* SC 布局复位只改本地表单，点击底部保存配置后落盘 */
 $('#btnDsScReset').addEventListener('click', () => {
   DS_SC_FIELDS.forEach(([key, sel]) => {
     $(sel).value = DS_SC_LAYOUT_DEFAULTS[key];
   });
   applyDsStatic();
-  $('#dsResult').textContent = 'SC 布局已复位，点击「保存弹幕样式」后生效';
+  $('#dsResult').textContent = 'SC 布局已复位，点击页面底部「保存配置」后生效';
+  markStyleDirty('ds');
 });
 
 const dsScCard = $('#dsScSample');
@@ -4681,6 +5079,7 @@ function dsScSet(key, value) {
   const field = DS_SC_FIELDS.find(([k]) => k === key);
   if (!field) return;
   $(field[1]).value = String(dsScRound1(value));
+  markStyleDirty('ds');
 }
 
 function dsScClampMove(key, value) {
@@ -4788,7 +5187,7 @@ dsScResize.addEventListener('keydown', (e) => {
   dsScKeydown(e, true);
 });
 
-/* 面板内任意改动：手动画布框启停 + 即时预览（独立保存，不触发统一保存条） */
+/* 面板内任意改动：手动画布框启停、即时预览与统一脏状态 */
 function onDsChange(e) {
   if (e.target.name === 'dsCanvasMode') {
     const manual = $$('input[name="dsCanvasMode"]').find((r) => r.checked);
@@ -4797,6 +5196,7 @@ function onDsChange(e) {
   }
   if (e.target.id === 'dsScCard') updateDsScEnabled();
   applyDsStatic();
+  markStyleDirty('ds');
 }
 const dsPanel = document.querySelector('.settings-tabpanel[data-panel="ds"]');
 dsPanel.addEventListener('input', onDsChange);
@@ -5386,6 +5786,7 @@ window.LDDTourHooks = {
 /* 启动 */
 (async function init() {
   try {
+    await ensureFontPresets();
     const s = await api('/api/state');
     applyState(s);
     // 新手引导：首次使用（无任何直播间）时跳转房间管理并展示引导卡

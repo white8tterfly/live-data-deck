@@ -26,6 +26,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
 from recorder import __version__ as app_version
+from recorder.config import SETTINGS_FILE
 from recorder.startup import (StartupLog, StartupWindow,
                               apply_console_brand_icon,
                               configure_taskbar_identity,
@@ -624,8 +625,17 @@ def main() -> None:
     explicit_silent = args.startup_window is False
     if args.startup_window is None:
         args.startup_window = context == "explorer"
+    ui_font = ""
+    try:
+        import json
+
+        raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("ui_font"), str):
+            ui_font = raw["ui_font"]
+    except (OSError, ValueError, TypeError):
+        pass
     startup = StartupWindow(app_version, args.url, log.dir,
-                            enabled=args.startup_window)
+                            enabled=args.startup_window, font_value=ui_font)
     startup.explicit_silent = explicit_silent
     startup.terminal_context = context == "terminal"
     if args.startup_window and not startup.available:

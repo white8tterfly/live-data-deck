@@ -11,10 +11,15 @@ Web 设置页「弹幕样式」面板通过 /api/danmaku-style 读写；场次�
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .config import CONFIG_DIR, _atomic_write_json
+from .fonts import (FONT_EXT, PRESET_BY_KEY, get_preset, preset_meta,
+                    read_family_name, normalize_font_value)
+
+_log = logging.getLogger("ldd.danmaku_style")
 
 STYLE_FILE = CONFIG_DIR / "danmaku_style.json"
 
@@ -87,7 +92,9 @@ class DanmakuStyle:
     canvas_mode: str = "auto"
     canvas_w: int = 1920
     canvas_h: int = 1080
-    font_family: str = "Microsoft YaHei"
+    font_family: str = "Noto Sans SC"
+    # noto / smiley 等预设、本机字体路径；空串表示只使用系统已安装的 font_family
+    font_file: str = "noto"
     font_scale: float = 1.0
     speed: str = "normal"
     opacity: float = 1.0
@@ -156,11 +163,36 @@ def coerce_style(patch: dict, base: DanmakuStyle | None = None) -> DanmakuStyle:
 
     if patch.get("font_family") is not None:
         fam = str(patch["font_family"]).strip()
-        if not fam or len(fam) > 40:
-            raise ValueError("字体名称不能为空，且最长 40 个字符")
-        if any(c in fam for c in ("{", "}", ",", "\n", "\r")):
-            raise ValueError("字体名称含非法字符")
-        kw["font_family"] = fam
+        if fam:
+            if len(fam) > 80:
+                raise ValueError("字体名称最长 80 个字符")
+            if any(c in fam for c in ("{", "}", ",", "\n", "\r")):
+                raise ValueError("字体名称含非法字符")
+            kw["font_family"] = fam
+        elif not patch.get("font_file"):
+            raise ValueError("字体名称不能为空")
+
+    if "font_file" in patch:
+        source = patch["font_file"]
+        if source is None:
+            source = ""
+        font_value = normalize_font_value(
+            source, "弹幕字体文件", FONT_EXT, allow_empty=True)
+        preset = get_preset(font_value)
+        if preset is not None:
+            kw["font_family"] = preset.family
+        elif font_value and not str(patch.get("font_family") or "").strip():
+            try:
+                family = read_family_name(font_value)
+            except Exception as exc:
+                raise ValueError(f"无法读取弹幕字体：{exc}") from exc
+            if len(family) > 80 or any(c in family for c in ("{", "}", ",", "\n", "\r")):
+                raise ValueError("弹幕字体缺少合法的家族名")
+            kw["font_family"] = family
+        kw["font_file"] = font_value
+
+    if not kw["font_family"]:
+        raise ValueError("字体名称不能为空")
 
     if patch.get("font_scale") is not None:
         kw["font_scale"] = _choice_val(
@@ -215,6 +247,8 @@ def coerce_style(patch: dict, base: DanmakuStyle | None = None) -> DanmakuStyle:
 def style_meta() -> dict:
     """前端渲染下拉/单选用的中文选项元数据。"""
     return {
+        "fonts": preset_meta(),
+        "font_extensions": list(FONT_EXT),
         "canvas_modes": [{"key": k, "label": CANVAS_MODE_LABELS[k]}
                          for k in CANVAS_MODES],
         "font_scales": [{"key": f, "label": FONT_SCALE_LABELS[f]}
@@ -240,6 +274,19 @@ class DanmakuStyleStore:
             return DanmakuStyle()
         try:
             raw = json.loads(STYLE_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and "font_file" not in raw and raw.get("font_family"):
+                # 旧版只保存 ASS 名称，没有附带字体文件；保持系统字体用法不变。
+                raw = dict(raw)
+                raw["font_file"] = ""
+            if isinstance(raw, dict) and raw.get("font_file"):
+                value = str(raw["font_file"])
+                if value not in PRESET_BY_KEY:
+                    try:
+                        normalize_font_value(value, "弹幕字体文件", FONT_EXT)
+                    except ValueError as exc:
+                        _log.warning("弹幕字体文件不可用，改用系统字体名称：%s", exc)
+                        raw = dict(raw)
+                        raw["font_file"] = ""
             return coerce_style(raw)
         except (json.JSONDecodeError, OSError, ValueError):
             # 配置损坏不阻断录制/服务：回退默认

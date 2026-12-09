@@ -6,3 +6,5 @@ python-dotenv>=1.0
 Pillow>=10.0
 qrcode>=7.4
 pypinyin>=0.51
+fonttools>=4.50
+brotli>=1.1

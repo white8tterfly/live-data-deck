@@ -12,13 +12,13 @@
     overflow: hidden;
     background: #080a0f;
     color: #e9ecf3;
-    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-family: LDDReportRegular, LDDReportNoto, "Noto Sans SC", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
   }
   button, input { font: inherit; }
   button {
     min-width: 64px; height: 34px; padding: 0 12px; white-space: nowrap;
     border: 1px solid #30384a; border-radius: 8px;
-    background: #171b26; color: #b8c0d0; cursor: pointer;
+    background: #171b26; color: #c7cedb; cursor: pointer;
     transition: transform .12s ease, background .12s ease, color .12s ease;
   }
   button:hover { background: #202635; color: #fff; }
@@ -48,11 +48,11 @@
     border: 1px solid #272e40; border-radius: 12px; background: #121620;
   }
   .timecode {
-    color: #8b94a8; font: 12px/1.2 Consolas, monospace;
+    color: #aab4c7; font: 13px/1.2 Consolas, monospace;
     font-variant-numeric: tabular-nums; white-space: nowrap; padding: 0 4px;
   }
   .seek { grid-column: 1 / -1; width: 100%; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
-  .status { min-height: 18px; margin: -3px 2px 0; color: #8b94a8; font-size: 12px; }
+  .status { min-height: 18px; margin: -3px 2px 0; color: #aab4c7; font-size: 13px; }
   .status:empty { display: none; }
   .status.error { color: #ff8da3; }
   body.record { background: #000; }
@@ -69,7 +69,7 @@
     #savePng { grid-column: 1 / span 4; grid-row: 2; }
     #saveHtml { grid-column: 5 / span 4; grid-row: 2; }
     #recordVideo { grid-column: 9 / span 4; grid-row: 2; }
-    button { min-width: 0; width: 100%; padding: 0 4px; font-size: 12px; }
+    button { min-width: 0; width: 100%; padding: 0 4px; font-size: 13px; }
   }
   @media (max-width: 480px) {
     body:not(.record) { overflow-y: auto; }
@@ -78,7 +78,7 @@
     #play { grid-column: 1; grid-row: 1; }
     #restart { grid-column: 2; grid-row: 1; }
     #last { grid-column: 1; grid-row: 2; }
-    .timecode { grid-column: 2; grid-row: 2; justify-self: center; font-size: 11px; }
+    .timecode { grid-column: 2; grid-row: 2; justify-self: center; font-size: 12px; }
     #savePng { grid-column: 1; grid-row: 3; }
     #saveHtml { grid-column: 2; grid-row: 3; }
     #recordVideo { grid-column: 1 / -1; grid-row: 4; }
@@ -135,8 +135,66 @@ __FONT_CSS__
     gold: theme.gold || '#F6B93B', blue: theme.blue || '#5B9DFF',
     red: theme.red || '#FF5C7C', area_pop: theme.area_pop || '#3C202E'
   };
-  const FONT_REGULAR = 'LDDReportRegular, "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
-  const FONT_BOLD = 'LDDReportBold, "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
+
+  function rgbParts(hex) {
+    let value = String(hex || '').replace('#', '');
+    if (value.length === 3) value = value.split('').map((c) => c + c).join('');
+    if (!/^[0-9a-fA-F]{6}$/.test(value)) return null;
+    const n = parseInt(value, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  function relativeLuminance(hex) {
+    const parts = rgbParts(hex);
+    if (!parts) return 0;
+    const channels = parts.map((v) => {
+      const c = v / 255;
+      return c <= .04045 ? c / 12.92 : Math.pow((c + .055) / 1.055, 2.4);
+    });
+    return .2126 * channels[0] + .7152 * channels[1] + .0722 * channels[2];
+  }
+  function contrastRatio(a, b) {
+    const high = Math.max(relativeLuminance(a), relativeLuminance(b));
+    const low = Math.min(relativeLuminance(a), relativeLuminance(b));
+    return (high + .05) / (low + .05);
+  }
+  function mixColor(a, b, t) {
+    const ca = rgbParts(a) || [128, 128, 128];
+    const cb = rgbParts(b) || [255, 255, 255];
+    const channels = ca.map((v, i) => Math.round(v + (cb[i] - v) * t));
+    return '#' + channels.map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase();
+  }
+  function readableGray(fg, backgrounds, preferred) {
+    const worstContrast = (color) => Math.min(...backgrounds.map((bg) => contrastRatio(color, bg)));
+    if (worstContrast(fg) >= 4.5) return fg;
+    const targets = [preferred, '#FFFFFF', '#111318'];
+    let target = targets[0];
+    targets.forEach((candidate) => {
+      if (worstContrast(candidate) > worstContrast(target)) target = candidate;
+    });
+    if (worstContrast(target) < 4.5) return target;
+    let lo = 0, hi = 1, best = target;
+    for (let i = 0; i < 20; i += 1) {
+      const mid = (lo + hi) / 2;
+      const mixed = mixColor(fg, target, mid);
+      if (worstContrast(mixed) >= 4.5) {
+        hi = mid;
+        best = mixed;
+      } else lo = mid;
+    }
+    return best;
+  }
+  // 文字会落在画布、普通卡片和次级面板上；只改绘制颜色，不回写用户主题
+  const TEXT_BACKGROUNDS = [COLOR.bg, COLOR.panel, COLOR.panel2];
+  COLOR.text2 = readableGray(COLOR.text2, TEXT_BACKGROUNDS, COLOR.text);
+  COLOR.text3 = readableGray(COLOR.text3, TEXT_BACKGROUNDS, COLOR.text);
+  const TEXT_INKS = new Map([COLOR.primary, COLOR.gold, COLOR.blue, COLOR.red]
+    .map((color) => [color, readableGray(color, TEXT_BACKGROUNDS, '#111318')]));
+  function textInk(color) {
+    return TEXT_INKS.get(color) || color;
+  }
+  const FONT_REGULAR = 'LDDReportRegular, LDDReportNoto, "Noto Sans SC", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
+  const FONT_BOLD_FAMILY = '__FONT_BOLD_FAMILY__';
+  const FONT_BOLD = `${FONT_BOLD_FAMILY}, LDDReportBold, LDDReportNoto, "Noto Sans SC", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif`;
   const NUM_FONT = 'Consolas, "SFMono-Regular", "Microsoft YaHei", monospace';
   const SECTION_LABELS = {
     summary: '头部信息', cards: '核心数据', aud: '房间观众曲线',
@@ -237,15 +295,23 @@ __FONT_CSS__
     ctx.lineWidth = Math.max(1, U);
     ctx.stroke();
   }
+  function displayFontSize(size) {
+    const value = Math.max(8, Number(size) || 14);
+    if (value >= 48) return value;
+    // 旧画布的 12–20 号辅助字缩到手机上难以辨认；放大配额随字号递减，
+    // 到主要数字的 48 号归零，避免标题和数字一起膨胀。
+    return value + Math.round(18 * (48 - value) / 36);
+  }
   function setFont(size, weight = 400, mono = false) {
-    const px = Math.max(8, size * U * (mono ? 1 : FONT_SCALE));
+    const px = Math.max(8, displayFontSize(size) * U * (mono ? 1 : FONT_SCALE));
     ctx.font = `${weight} ${px}px ${mono ? NUM_FONT : (weight >= 600 ? FONT_BOLD : FONT_REGULAR)}`;
     return px;
   }
   function text(value, x, y, size, color = COLOR.text, weight = 400,
                 align = 'left', baseline = 'alphabetic', mono = false) {
+    const designSize = displayFontSize(size);
     setFont(size, weight, mono);
-    ctx.fillStyle = color;
+    ctx.fillStyle = designSize < 38 ? textInk(color) : color;
     ctx.textAlign = align;
     ctx.textBaseline = baseline;
     ctx.fillText(String(value ?? ''), x, y);
@@ -433,14 +499,14 @@ __FONT_CSS__
       shade.addColorStop(1, 'rgba(0,0,0,.42)');
       ctx.fillStyle = shade;
       ctx.fillRect(x, y, w, h);
-      rr(x + 22 * U, y + 22 * U, 112 * U, 32 * U, 16 * U);
+      rr(x + 22 * U, y + 22 * U, 146 * U, 38 * U, 19 * U);
       ctx.fillStyle = 'rgba(8,10,15,.48)';
       ctx.fill();
       ctx.beginPath();
-      ctx.arc(x + 39 * U, y + 38 * U, 4 * U, 0, Math.PI * 2);
+      ctx.arc(x + 40 * U, y + 41 * U, 4 * U, 0, Math.PI * 2);
       ctx.fillStyle = COLOR.primary;
       ctx.fill();
-      text('直播回顾', x + 51 * U, y + 39 * U, 14, COLOR.text, 600,
+      text('直播回顾', x + 53 * U, y + 41 * U, 14, COLOR.text, 600,
         'left', 'middle');
     } else {
       drawCoverWave(x, y + h * .34, w, h * .66);
@@ -547,9 +613,9 @@ __FONT_CSS__
     if (values.length) {
       const peak = values.reduce((best, value, i) =>
         value > values[best] ? i : best, 0);
-      text(`峰值 ${fmtInt(values[peak])} 条/分`, M + CW - 24 * U,
-        y + (compact ? 30 : 36) * U, 15, COLOR.text3,
-        400, 'right', 'alphabetic', true);
+      fitText(`峰值 ${fmtInt(values[peak])} 条/分`, M + CW - 24 * U,
+        y + (compact ? 30 : 36) * U, CW * .52, 15, COLOR.text3,
+        400, 12, 'right', true);
     }
     if (!values.length) {
       text('本场暂无弹幕分钟分布', M + CW / 2, y + panelH * .60,
@@ -558,13 +624,15 @@ __FONT_CSS__
       return;
     }
 
-    const plotLeft = M + (compact ? 28 : 76) * U;
+    const maxValue = values.reduce((max, value) => Math.max(max, value), 1);
+    setFont(12, 400, true);
+    const axisW = Math.min(CW * .24, ctx.measureText(fmtInt(maxValue)).width + 30 * U);
+    const plotLeft = M + (compact ? 28 * U : Math.max(76 * U, axisW));
     const plotRight = M + CW - 28 * U;
     const plotTop = y + (compact ? 56 : 76) * U;
     const plotBottom = y + h - (compact ? 20 : 48) * U;
     const plotW = Math.max(1, plotRight - plotLeft);
     const plotH = Math.max(1, plotBottom - plotTop);
-    const maxValue = values.reduce((max, value) => Math.max(max, value), 1);
     const gridCount = compact ? 2 : 3;
     ctx.lineWidth = U;
     for (let i = 0; i <= gridCount; i++) {
@@ -575,7 +643,7 @@ __FONT_CSS__
       ctx.lineTo(plotRight, gy);
       ctx.stroke();
       if (!compact) {
-        text(fmtInt(maxValue * (1 - i / gridCount)), M + 58 * U, gy,
+        text(fmtInt(maxValue * (1 - i / gridCount)), plotLeft - 16 * U, gy,
           12, COLOR.text3, 400, 'right', 'middle', true);
       }
     }
@@ -688,23 +756,24 @@ __FONT_CSS__
       fitText(anchor, tx, metaY, Math.max(120 * U, tw - roomW - 36 * U),
         24, COLOR.text2, 400, 16, 'left', false, true);
     }
+    const dateY = metaY + 50 * U;
     fitText(`${summary.date || '日期未知'}　直播时长 ${fmtDuration(summary.span_sec)}`,
-      tx, metaY + 48 * U, tw, 20, COLOR.text3, 400, 12,
+      tx, dateY, tw, 20, COLOR.text3, 400, 13,
       'left', false, true);
-    let lastMeta = metaY + 48 * U;
+    let lastMeta = dateY;
     if (summary.live_start) {
-      lastMeta = metaY + 86 * U;
+      lastMeta += 42 * U;
       text(`开播 ${String(summary.live_start).slice(11, 16)}`,
         tx, lastMeta, 18, COLOR.text3);
     }
     if (watched) {
-      lastMeta = metaY + 132 * U;
+      lastMeta += 44 * U;
       text(`累计看过：${watched}`, tx, lastMeta, 20, COLOR.gold);
     }
 
     const metrics = summaryMetrics();
     const chartBottom = H - 112 * U;
-    let statsTop = lastMeta + 62 * U;
+    let statsTop = lastMeta + 58 * U;
     if (PORTRAIT && showCover) statsTop = Math.max(statsTop, 1120 * U);
     if (!PORTRAIT && showCover) statsTop = Math.max(statsTop, coverBottom + 38 * U);
     const statsH = metrics.length ? 104 * U : 0;
@@ -777,10 +846,10 @@ __FONT_CSS__
   }
 
   function chartLayout(maxValue = 0, format = fmtInt) {
-    setFont(13, 400);
+    setFont(13, 400, true);
     const axisText = format(maxValue);
-    const axisW = Math.min(CW * .35, ctx.measureText(axisText).width + 22 * U);
-    return { x: M + axisW, y: 245 * U, w: CW - axisW - 20 * U, h: H - 420 * U };
+    const axisW = Math.min(CW * .38, ctx.measureText(axisText).width + 26 * U);
+    return { x: M + axisW, y: 245 * U, w: CW - axisW - 20 * U, h: H - 440 * U };
   }
 
   function timeTicks(points) {
@@ -802,7 +871,14 @@ __FONT_CSS__
   }
 
   function drawLineChart(points, local, options) {
-    if (!points || points.length < 2) {
+    // 离线文件可能被手工编辑；丢掉 null、坏对象和非数值点，避免整幕中断
+    points = (Array.isArray(points) ? points : []).map((point) => {
+      if (!Array.isArray(point) || point.length < 2) return null;
+      const ts = Number(point[0]), value = Number(point[1]);
+      return Number.isFinite(ts) && Number.isFinite(value)
+        ? [ts, Math.max(0, value)] : null;
+    }).filter(Boolean);
+    if (points.length < 2) {
       emptyChart(options.empty);
       return;
     }
@@ -874,7 +950,8 @@ __FONT_CSS__
       ctx.lineWidth = 3 * U;
       ctx.stroke();
       const label = `峰值 ${options.format(points[peakIndex][1])}`;
-      const labelW = Math.min(chart.w * .55, ctx.measureText(label).width + 30 * U);
+      setFont(15, 600, true);
+      const labelW = Math.min(chart.w * .62, ctx.measureText(label).width + 34 * U);
       const lx = clamp(px - labelW / 2, chart.x, chart.x + chart.w - labelW);
       const ly = Math.max(chart.y - 2 * U, py - 54 * U);
       rr(lx, ly, labelW, 36 * U, 9 * U);
@@ -902,7 +979,10 @@ __FONT_CSS__
   }
 
   function drawDmBars(local) {
-    const bars = Array.isArray(summary.dm_bars) ? summary.dm_bars : [];
+    const bars = (Array.isArray(summary.dm_bars) ? summary.dm_bars : []).map((value) => {
+      const number = Number(value);
+      return Number.isFinite(number) ? Math.max(0, number) : 0;
+    });
     if (!bars.length) {
       emptyChart('本场没有弹幕时间分布数据');
       return;
@@ -954,20 +1034,22 @@ __FONT_CSS__
   }
 
   function rankRows(rank) {
+    const validItems = (value) => (Array.isArray(value) ? value : [])
+      .filter((item) => item && (Array.isArray(item) || typeof item === 'object'));
     if (rank === 'top_texts') {
-      return (summary.top_texts || []).slice(0, 10).map((item) => ({
+      return validItems(summary.top_texts).slice(0, 10).map((item) => ({
         title: Array.isArray(item) ? item[0] : item.text,
         value: Array.isArray(item) ? item[1] : item.count,
         display: `${fmtInt(Array.isArray(item) ? item[1] : item.count)} 条`
       }));
     }
     if (rank === 'top_sc') {
-      return (summary.top_sc || []).slice(0, 5).map((item) => ({
+      return validItems(summary.top_sc).slice(0, 5).map((item) => ({
         title: item.uname || '匿名观众', value: item.amount || 0,
         display: fmtMoney(item.amount)
       }));
     }
-    return (summary.medal_levels || []).slice(0, 6).map((item) => ({
+    return validItems(summary.medal_levels).slice(0, 6).map((item) => ({
       title: item.label, value: item.messages || 0,
       display: `${fmtInt(item.messages)} 条 / ${fmtInt(item.users)} 人`
     }));
@@ -1000,7 +1082,7 @@ __FONT_CSS__
       const titleX = M + 82 * U;
       const valueW = PORTRAIT ? 190 * U : 240 * U;
       fitText(row.title || '—', titleX, y + rowH * .40, CW - 130 * U - valueW,
-        PORTRAIT ? 23 : 21, COLOR.text, 600, 14);
+        PORTRAIT ? 23 : 21, COLOR.text, 600, 14, 'left', false, true);
       const barX = titleX, barY = y + rowH * .70;
       const barW = CW - 130 * U - valueW;
       ctx.fillStyle = COLOR.panel2;
@@ -1311,8 +1393,19 @@ __FONT_CSS__
     cancelRecording() { if (recording) finishRecording(true); else pause(); }
   };
 
+  async function loadReportFonts() {
+    if (!document.fonts) return;
+    // Canvas 使用字体不会总触发 CSS 布局加载，逐个显式请求后再等待 ready。
+    const requests = [
+      '400 32px LDDReportRegular', `700 32px ${FONT_BOLD_FAMILY}`,
+      '400 32px LDDReportNoto', '700 32px LDDReportNoto'
+    ].map((font) => document.fonts.load(font).catch(() => []));
+    await Promise.all(requests);
+    await document.fonts.ready;
+  }
+
   window.LDDReport.readyPromise = Promise.all([
-    document.fonts ? document.fonts.ready : Promise.resolve(),
+    loadReportFonts(),
     loadCover()
   ]).then(() => {
     ready = true;

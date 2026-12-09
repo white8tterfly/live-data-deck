@@ -440,7 +440,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         summary = report.summarize_file(args.jsonl)
         report.enrich_online(summary)
-        theme = ThemeStore(ANIMATED_THEME_FILE).theme
+        theme = ThemeStore(ANIMATED_THEME_FILE, animated=True).theme
         html_bytes = animated_report.render_html(summary, theme)
         if args.keep_html:
             html_path = args.output.with_suffix(".html")

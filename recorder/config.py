@@ -39,6 +39,7 @@ else:
 
 CONFIG_DIR = ROOT_DIR / "config"
 WEB_DIR = RESOURCE_DIR / "web"
+FONT_DIR = RESOURCE_DIR / "fonts"
 DEFAULT_DATA_DIR = ROOT_DIR / "data"
 
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
@@ -65,6 +66,8 @@ _LLM_STR_FIELDS = ("llm_base_url", "llm_api_key", "llm_model", "llm_mode")
 _TITLE_STR_FIELDS = ("title_include_keywords",)
 # 更新源只做枚举校验，不参与目录名净化
 _SOURCE_STR_FIELDS = ("update_source",)
+# 界面字体可以是预设 ID 或本机文件路径，不能套目录名校验
+_FONT_STR_FIELDS = ("ui_font",)
 
 # 房间级可覆盖项（Target 中同名字段为 None = 跟随全局默认）。
 # 单一配置链：设置页全局开关=新房间默认值，房间管理可逐间覆盖，不另设第二套配置。
@@ -298,6 +301,8 @@ class Settings:
     autostart: bool = False              # 登录 Windows 后自动起服务（默认关）
     # 在线更新源：auto=两端自动测速择优，github / gitee=固定单源
     update_source: str = "auto"
+    # 主界面与原生启动窗字体：空串=内置 Noto，预设 ID 或本机字体文件路径
+    ui_font: str = ""
     # 后处理去重：关心用户名单（全量保留，不去重）
     # key: 纯数字=真实 UID；16 位十六进制=录制文件里的 uid_anon
     cared_users: list[dict] = field(default_factory=list)
@@ -444,7 +449,8 @@ class SettingsStore:
                 for k in (*_BOOL_FIELDS, *_INT_FIELDS, *_STR_FIELDS,
                           *_HOOK_STR_FIELDS, *_LLM_STR_FIELDS,
                           *_TITLE_STR_FIELDS,
-                          *_SOURCE_STR_FIELDS, "sessdata"):
+                          *_SOURCE_STR_FIELDS, *_FONT_STR_FIELDS,
+                          "sessdata"):
                     if k in raw:
                         kwargs[k] = raw[k]
             except (json.JSONDecodeError, OSError):
@@ -475,6 +481,14 @@ class SettingsStore:
             if isinstance(value, str):
                 kwargs[secret_field] = _decrypt_secret(value, secret_field)
         s = Settings(**kwargs)
+        if s.ui_font:
+            from .fonts import FONT_EXT, normalize_font_value
+
+            try:
+                s.ui_font = normalize_font_value(s.ui_font, "界面字体", FONT_EXT)
+            except ValueError as exc:
+                _log.warning("界面字体不可用，回退内置 Noto：%s", exc)
+                s.ui_font = ""
         # SESSDATA 环境变量由 effective_sessdata() 优先读取，不复制进文件。
         env_salt = os.environ.get("DANMAKU_ANON_SALT", "").strip()
         if env_salt:
@@ -568,6 +582,11 @@ class SettingsStore:
             if src not in UPDATE_SOURCE_CHOICES:
                 raise ValueError(f"更新源无效，可选：{UPDATE_SOURCE_CHOICES}")
             s.update_source = src
+        if patch.get("ui_font") is not None:
+            from .fonts import FONT_EXT, normalize_font_value
+
+            s.ui_font = normalize_font_value(
+                patch["ui_font"], "界面字体", FONT_EXT)
         if s.llm_base_url and not re.match(r"^https?://", s.llm_base_url):
             raise ValueError("AI 接口地址必须以 http:// 或 https:// 开头")
         # 输出目录合法性：数据目录 + 视频/日志自定义目录（可能指向别的盘，必须可创建/可写）

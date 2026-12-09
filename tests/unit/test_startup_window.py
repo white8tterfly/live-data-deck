@@ -156,6 +156,35 @@ def test_load_brand_icons_accepts_pointer_module(monkeypatch):
     assert icons.get("small") or icons.get("big")
 
 
+def test_register_private_ui_font(monkeypatch):
+    monkeypatch.setattr(startup.os, "name", "nt")
+
+    class FakeAddFont:
+        def __init__(self):
+            self.paths = []
+            self.restype = None
+            self.argtypes = None
+
+        def __call__(self, path, flags, reserved):
+            self.paths.append((path, flags))
+            return 1
+
+    class FakeGdi:
+        def __init__(self):
+            self.AddFontResourceExW = FakeAddFont()
+
+    gdi = FakeGdi()
+    monkeypatch.setattr(startup.ctypes.windll, "gdi32", gdi, raising=False)
+    family = startup._register_private_ui_font("smiley")
+    assert family == "得意黑"
+    assert gdi.AddFontResourceExW.paths[0][1] == 0x10
+    assert "SmileySans-Oblique.ttf" in gdi.AddFontResourceExW.paths[0][0]
+
+    assert startup._register_private_ui_font("yahei") == "Microsoft YaHei UI"
+    assert len(gdi.AddFontResourceExW.paths) == 1
+    assert startup._register_private_ui_font("missing.ttf") == "Microsoft YaHei UI"
+
+
 def test_disabled_window_is_noop(tmp_path):
     window = startup.StartupWindow(
         "1.0", "http://127.0.0.1:8787/", tmp_path, enabled=False)

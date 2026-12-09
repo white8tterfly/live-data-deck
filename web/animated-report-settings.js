@@ -1,5 +1,5 @@
 /* 动态战报：独立主题设置、样例预览和真实场次弹窗。
-   依赖 app.js 的 $ / $$ / api / toast / navTo；主题不进入设置页统一保存。 */
+   依赖 app.js 的 $ / $$ / api / toast / navTo；主题草稿由底部统一保存。 */
 'use strict';
 
 let athData = null;
@@ -60,8 +60,15 @@ function fillAth() {
   const scale = Array.from($('#athFontScale').options)
     .find((o) => Number(o.value) === Number(theme.font_scale));
   $('#athFontScale').value = scale ? scale.value : '1.0';
-  $('#athFontRegular').value = theme.font_regular || '';
-  $('#athFontBold').value = theme.font_bold || '';
+  const athFonts = meta.fonts && meta.fonts.length ? meta.fonts : state.fontPresets;
+  for (const [presetSel, pathInput, field] of [
+    ['#athFontRegularPreset', '#athFontRegular', 'font_regular'],
+    ['#athFontBoldPreset', '#athFontBold', 'font_bold'],
+  ]) {
+    $(presetSel).innerHTML = fontOptions(athFonts, { includeEmpty: true });
+    setFontPicker($(presetSel), $(pathInput), theme[field] || '',
+                   { emptyNoto: true });
+  }
   $('#athBrand').value = theme.brand || '';
   $('#athFooter').value = theme.footer_note || '';
   $('#athDuration').value = theme.duration || 24;
@@ -78,7 +85,7 @@ function fillAth() {
       <span>${c.label}</span>
     </label>`).join('');
   renderAthSections();
-  $('#athResult').textContent = '';
+  if (savedStyles.animated) $('#athResult').textContent = '';
 }
 
 function renderAthSections() {
@@ -123,8 +130,8 @@ function collectAth() {
   $$('#athColors [data-ath-color]').forEach((input) => {
     theme[input.dataset.athColor] = normAthHex(input.value);
   });
-  theme.font_regular = $('#athFontRegular').value.trim();
-  theme.font_bold = $('#athFontBold').value.trim();
+  theme.font_regular = fontPickerValue($('#athFontRegularPreset'), $('#athFontRegular'));
+  theme.font_bold = fontPickerValue($('#athFontBoldPreset'), $('#athFontBold'));
   theme.font_scale = Number($('#athFontScale').value);
   theme.orientation = $('#athOrientation').value || 'portrait';
   theme.width = Number($('#athWidth').value);
@@ -145,15 +152,21 @@ function collectAth() {
 }
 
 async function loadAth() {
+  if (athData) return;
   try {
     athData = await api('/api/animated-report-theme');
+    if (athData.meta?.fonts?.length) state.fontPresets = athData.meta.fonts;
     fillAth();
+    rememberSavedStyle('animated', athData.theme);
   } catch (err) {
     $('#athResult').textContent = `动态样式加载失败：${err.message}`;
   }
 }
 
-$('#athOrientation').addEventListener('change', () => rebuildAthSizeOptions(true));
+$('#athOrientation').addEventListener('change', () => {
+  rebuildAthSizeOptions(true);
+  markStyleDirty('animated');
+});
 
 $('#athColors').addEventListener('input', (e) => {
   if (!e.target.matches('[data-ath-color]')) return;
@@ -186,6 +199,7 @@ $('#athSections').addEventListener('click', (e) => {
   if (i < 0 || j < 0 || j >= list.length) return;
   [list[i], list[j]] = [list[j], list[i]];
   renderAthSections();
+  markStyleDirty('animated');
   athPreviewDirty = true;
 });
 
@@ -201,41 +215,17 @@ $$('[data-ath-preset]').forEach((button) => button.addEventListener('click', () 
     input.classList.remove('bad');
   });
   athPreviewDirty = true;
-  toast('已套用动态战报配色，保存后生效', 'ok');
+  markStyleDirty('animated');
+  toast('已套用动态战报配色，点击页面底部「保存配置」后生效', 'ok');
 }));
 
-$('#btnAthSave').addEventListener('click', async () => {
-  if ($$('#athColors .th-hex.bad').length) {
-    return toast('存在不合法的颜色值，应为 #RRGGBB 格式', 'err');
-  }
-  const duration = Number($('#athDuration').value);
-  if (!Number.isFinite(duration) || duration < 8 || duration > 120) {
-    return toast('动态总时长需在 8–120 秒之间', 'err');
-  }
-  $('#athResult').textContent = '保存中…';
-  try {
-    const result = await api('/api/animated-report-theme', {
-      method: 'PUT', body: collectAth()
-    });
-    athData.theme = result.theme;
-    fillAth();
-    $('#athResult').textContent = '已保存；新生成的动态战报使用这套配置';
-    toast('动态战报样式已保存，静态战报未改变', 'ok');
-  } catch (err) {
-    $('#athResult').textContent = `保存失败：${err.message}`;
-    toast(err.message, 'err');
-  }
-});
-
-$('#btnAthReset').addEventListener('click', async () => {
-  if (!confirm('恢复动态战报默认样式？静态战报配置不会改变。')) return;
-  try {
-    const result = await api('/api/animated-report-theme', { method: 'DELETE' });
-    athData.theme = result.theme;
-    fillAth();
-    $('#athResult').textContent = '已恢复动态战报默认样式';
-    toast('动态战报已恢复默认，静态战报未改变', 'ok');
-  } catch (err) { toast(err.message, 'err'); }
+$('#btnAthReset').addEventListener('click', () => {
+  if (!athData?.defaults) return toast('默认样式尚未加载完成', 'err');
+  if (!confirm('把动态战报表单恢复为默认样式？点击底部保存配置后才会写入，静态战报不会改变。')) return;
+  athData.theme = cloneStyle(athData.defaults);
+  fillAth();
+  markStyleDirty('animated');
+  $('#athResult').textContent = '已填入默认样式，点击页面底部「保存配置」后生效';
 });
 
 function revokeAthPreviewUrl() {

@@ -4,7 +4,7 @@
 打包：pyinstaller LiveDataDeck.spec --noconfirm
 产物：dist/LiveDataDeck/LiveDataDeck.exe（web 资源在 _internal/web，只读）
       config/ 与 data/ 首次运行时自动创建在 exe 同级目录。
-只打包 web/ 静态资源，不含本机 config/settings.json（含凭证）。
+打包 web/ 播放器与 fonts/ 内置字体，不含本机 config/settings.json（含凭证）。
 """
 from PyInstaller.utils.hooks import collect_submodules
 
@@ -19,6 +19,9 @@ hidden = [
     "anyio._backends._asyncio",
 ]
 hidden += collect_submodules("uvicorn.lifespan")
+# WOFF2 解码和布局表子集存在按需导入，冻结版显式收集，避免字体回退。
+hidden += ["brotli"]
+hidden += collect_submodules("fontTools.subset")
 # pypinyin 的拼音表与短语词典是独立子模块，按需导入，需显式收集；
 # __pyinstaller 是构建期钩子，收进运行包会连带引入 PyInstaller、setuptools 和 pywin32
 hidden += [
@@ -38,7 +41,7 @@ a = Analysis(
     ["run.py"],
     pathex=[],
     binaries=[],
-    datas=[("web", "web")],
+    datas=[("web", "web"), ("fonts", "fonts")],
     hiddenimports=hidden,
     hookspath=[],
     hooksconfig={},
