@@ -4,8 +4,8 @@
 #       packaging/build_portable.ps1 在打包前按 -Version 参数覆写，勿手工单独改版本号
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 7, 1, 0),
-    prodvers=(1, 7, 1, 0),
+    filevers=(1, 8, 0, 0),
+    prodvers=(1, 8, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
