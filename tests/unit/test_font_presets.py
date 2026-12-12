@@ -90,6 +90,59 @@ def test_static_resolver_uses_selected_preset():
         assert family in resolver.get(20).getname()
 
 
+@pytest.mark.tc("TC-RTFW-I01")
+@pytest.mark.parametrize("value", ["", "noto"])
+def test_static_noto_regular_and_bold_have_different_ink(value):
+    """空值和 noto 都要真正应用 400 / 700，不能停在可变字体默认 Thin。"""
+    from PIL import Image, ImageDraw
+
+    from recorder.report import FontResolver, ReportTheme
+
+    resolver = FontResolver(ReportTheme(font_regular=value, font_bold=value))
+
+    def ink(bold: bool) -> int:
+        image = Image.new("L", (520, 110), 0)
+        draw = ImageDraw.Draw(image)
+        draw.text((12, 12), "直播标题 Noto 123", font=resolver.get(40, bold=bold),
+                  fill=255)
+        return sum(level * count for level, count in enumerate(image.histogram()))
+
+    regular_ink = ink(False)
+    bold_ink = ink(True)
+    assert bold_ink > regular_ink * 1.25
+
+
+@pytest.mark.tc("TC-RTFW-I01")
+def test_static_variation_accepts_pillow_weight_axis_name(monkeypatch):
+    """Pillow 返回 b'Weight'，OpenType 标签则是 wght，两种写法都要识别。"""
+    from recorder.report import FontResolver, ReportTheme
+
+    class FakeVariableFont:
+        def __init__(self, axis_name):
+            self.axis_name = axis_name
+            self.values = None
+
+        def get_variation_axes(self):
+            return [{"name": self.axis_name, "minimum": 100,
+                     "default": 100, "maximum": 900}]
+
+        def set_variation_by_axes(self, values):
+            self.values = values
+
+    fonts = []
+
+    def fake_truetype(path, size):
+        font = FakeVariableFont("Weight" if len(fonts) == 0 else b"wght")
+        fonts.append(font)
+        return font
+
+    monkeypatch.setattr("PIL.ImageFont.truetype", fake_truetype)
+    resolver = FontResolver(ReportTheme())
+    resolver.get(30, bold=False)
+    resolver.get(30, bold=True)
+    assert [font.values for font in fonts] == [[400.0], [700.0]]
+
+
 def test_broken_custom_fonts_fallback_without_crashing(tmp_path):
     from recorder.report import FontResolver, ReportTheme
 

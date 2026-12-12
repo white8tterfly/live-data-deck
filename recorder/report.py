@@ -121,6 +121,36 @@ class Palette:
             setattr(self, k, _hex2rgb(getattr(th, k)))
 
 
+def _apply_font_weight(font, weight: int) -> None:
+    """把可变字体的 wght 轴设为目标字重；普通字体和不兼容接口直接跳过。
+
+    Pillow 的 axis["name"] 在不同版本可能是 b"Weight" 或 "wght"，不能只按
+    OpenType 标签匹配。多轴字体的其他轴沿用默认值，目标字重限制在字体范围内。
+    """
+    try:
+        axes = font.get_variation_axes()
+        values = []
+        found = False
+        for axis in axes:
+            name = axis.get("name", "")
+            if isinstance(name, bytes):
+                name = name.decode("ascii", errors="replace")
+            tag = str(axis.get("tag", "")).strip().lower()
+            is_weight = tag == "wght" or str(name).strip().lower() in {
+                "wght", "weight"}
+            if is_weight:
+                minimum = float(axis.get("minimum", 100))
+                maximum = float(axis.get("maximum", 900))
+                values.append(min(maximum, max(minimum, float(weight))))
+                found = True
+            else:
+                values.append(axis.get("default", axis.get("minimum")))
+        if found and all(value is not None for value in values):
+            font.set_variation_by_axes(values)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return
+
+
 class FontResolver:
     """按主题加载字体：自定义路径优先，其次平台中文字体候选，最后 PIL 内置默认。"""
 
@@ -167,12 +197,7 @@ class FontResolver:
             for p in candidates:
                 try:
                     font = ImageFont.truetype(p, size)
-                    try:
-                        axes = font.get_variation_axes()
-                        if any(axis.get("name") == "wght" for axis in axes):
-                            font.set_variation_by_axes([700 if bold else 400])
-                    except (OSError, ValueError, AttributeError):
-                        pass
+                    _apply_font_weight(font, 700 if bold else 400)
                     break
                 except OSError:
                     continue
