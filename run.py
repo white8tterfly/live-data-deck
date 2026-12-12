@@ -26,6 +26,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
 from recorder import __version__ as app_version
+from recorder import autostart
 from recorder.config import SETTINGS_FILE
 from recorder.startup import (StartupLog, StartupWindow,
                               apply_console_brand_icon,
@@ -400,12 +401,47 @@ def _spawn_restart_helper(pid: int, host: str, port: int) -> None:
     last_error: OSError | None = None
     for flags in attempts:
         try:
+            kwargs = {"start_new_session": True} if os.name != "nt" else {}
             subprocess.Popen(command, cwd=cwd, close_fds=True,
-                             creationflags=flags)
+                             creationflags=flags, **kwargs)
             return
         except OSError as e:
             last_error = e
     raise RuntimeError(f"无法启动重启辅助进程：{last_error}") from last_error
+
+
+def _request_service_restart(pid: int, host: str, port: int,
+                             request_shutdown, update_command=None) -> None:
+    """重启请求成功后再优雅停机；请求失败时保留当前进程，交给接口报告错误。"""
+    if autostart.restart_mode() == "systemd" and update_command is None:
+        # --no-block 让 systemctl 在停止当前 cgroup 前返回，避免客户端自己被 SIGTERM 打断。
+        if not autostart.request_restart():
+            raise OSError("systemd 重启请求未执行")
+    elif update_command is not None:
+        _spawn_detached_command(update_command)
+    else:
+        _spawn_restart_helper(pid, host, port)
+    request_shutdown()
+
+
+def _spawn_detached_command(command: list[str]) -> None:
+    """启动独立更新助手；Linux 使用新会话，Windows 沿用隐藏且可脱离作业的标志。"""
+    cwd = os.getcwd()
+    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    attempts = [no_window | 0x01000000, no_window] if os.name == "nt" else [0]
+    last_error: OSError | None = None
+    for flags in attempts:
+        try:
+            command_cwd = cwd
+            if command[1:3] == ["-m", "recorder.linux_update"] and "--install-dir" in command:
+                command_cwd = command[command.index("--install-dir") + 1]
+            kwargs = {"start_new_session": True} if os.name != "nt" else {}
+            subprocess.Popen(command, cwd=command_cwd, close_fds=True,
+                             creationflags=flags, **kwargs)
+            return
+        except OSError as e:
+            last_error = e
+    raise RuntimeError(f"无法启动升级辅助进程：{last_error}") from last_error
 
 
 def _wait_for_process_exit(pid: int, timeout: float = 3600.0) -> bool:
@@ -450,8 +486,10 @@ def _run_restart_helper(pid: int, host: str, port: int) -> int:
                     "--no-startup-window"])
     try:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        kwargs = {"start_new_session": True} if os.name != "nt" else {}
         subprocess.Popen(command, cwd=os.getcwd(), close_fds=True,
-                         creationflags=flags if os.name == "nt" else 0)
+                         creationflags=flags if os.name == "nt" else 0,
+                         **kwargs)
         return 0
     except OSError as e:
         print(f"重启失败：无法启动 {command!r}：{e}", file=sys.stderr)
@@ -505,6 +543,7 @@ def _run_server(args, log: StartupLog, startup: StartupWindow) -> int:
     try:
         startup.set_stage("正在加载配置与录制任务", "读取设置、房间列表和静态资源")
         app = create_app(access_host=args.host)
+        app.state.listen_port = args.port
         if startup.cancelled.is_set():
             return 0
         startup.set_stage("正在启动本地服务", f"监听 {args.host}:{args.port}")
@@ -518,10 +557,11 @@ def _run_server(args, log: StartupLog, startup: StartupWindow) -> int:
             request_shutdown()
             return JSONResponse({"ok": True})
 
-        def request_restart() -> None:
-            """守护进程创建成功后，走与退出相同的优雅停机。"""
-            _spawn_restart_helper(os.getpid(), args.host, args.port)
-            request_shutdown()
+        def request_restart(update_command=None) -> None:
+            """准备好重启 / 升级路径后，走与退出相同的优雅停机。"""
+            _request_service_restart(
+                os.getpid(), args.host, args.port, request_shutdown,
+                update_command=update_command)
 
         _register_shutdown_route(app, shutdown_endpoint)
         app.state.request_shutdown = request_shutdown
@@ -591,7 +631,7 @@ def _show_native_startup_error(summary: str, log_dir: Path) -> None:
         pass
 
 
-def main() -> None:
+def main() -> int | None:
     # 必须在任何窗口创建之前设置，托盘和加载窗才会按原生分辨率绘制
     _enable_dpi_awareness()
     configure_taskbar_identity()
@@ -621,7 +661,29 @@ def main() -> None:
         raise SystemExit(_run_restart_helper(
             args.restart_helper, args.host, args.port))
 
+    if sys.platform.startswith("linux"):
+        # 当前进程已经导入旧模块，应用成功后必须重新执行入口；事务只消费一次，
+        # 失败时由 linux_update 恢复旧文件，这里继续启动当前版本。
+        try:
+            from recorder import linux_update
+            result = linux_update.apply_pending(Path(__file__).resolve().parent)
+        except linux_update.UpdateRollbackError as exc:
+            # 混合版本可能无法继续安全录制；保留备份并停止，交给 systemd 退避重试，
+            # 但事务已是 rollback_required，后续启动不会重复复制或删除现场。
+            print(f"更新回滚失败，停止启动以避免运行混合版本：{exc}",
+                  file=sys.stderr, flush=True)
+            return 78
+        except Exception as exc:
+            print(f"启动前应用更新事务失败，继续使用当前版本：{exc}",
+                  file=sys.stderr, flush=True)
+            result = None
+        if result is not None and result.get("state") == "applied":
+            entry = Path(__file__).resolve()
+            os.execv(sys.executable, [sys.executable, str(entry), *sys.argv[1:]])
+
     args.url = f"http://{args.host}:{args.port}/"
+    os.environ["LDD_BIND_HOST"] = args.host
+    os.environ["LDD_BIND_PORT"] = str(args.port)
     explicit_silent = args.startup_window is False
     if args.startup_window is None:
         args.startup_window = context == "explorer"
@@ -647,4 +709,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

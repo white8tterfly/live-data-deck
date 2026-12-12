@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -97,28 +98,53 @@ def is_newer(latest: str, current: str) -> bool:
     return a + (0,) * (width - len(a)) > b + (0,) * (width - len(b))
 
 
-def extract_sha256(text: str) -> str:
-    """从发布正文提取 SHA256。
+def extract_sha256(text: str, platform_name: str | None = None) -> str:
+    """提取当前平台的 SHA256；旧版正文只有一个值时仅用于 Windows。
 
-    发布模板写的是 `SHA256：<64 位十六进制>`；先按关键词定位，找不到再退化为
-    全文搜索一个独立的 64 位十六进制串，避免正文里其他链接干扰。
+    新发布正文用 `Windows SHA256：...`、`Linux SHA256：...` 分区。先在对应平台
+    关键词附近取值，避免两个平台的包使用不同哈希时拿错。
     """
-    m = re.search(r"(?i)sha256[^0-9A-Fa-f]{0,24}([0-9A-Fa-f]{64})", text or "")
-    if not m:
-        m = re.search(r"(?<![0-9A-Fa-f])([0-9A-Fa-f]{64})(?![0-9A-Fa-f])", text or "")
-    return m.group(1).lower() if m else ""
+    body = text or ""
+    target = (platform_name or ("windows" if os.name == "nt" else "linux")).lower()
+    label = "windows" if target == "windows" else "linux"
+    hash_pattern = re.compile(r"(?i)sha256[^0-9A-Fa-f]{0,30}([0-9A-Fa-f]{64})")
+    bare_hash = re.compile(r"(?<![0-9A-Fa-f])([0-9A-Fa-f]{64})(?![0-9A-Fa-f])")
+    labels = list(re.finditer(r"(?i)\b(windows|linux)\b", body))
+    for index, found in enumerate(labels):
+        name = found.group(1).lower()
+        end = labels[index + 1].start() if index + 1 < len(labels) else len(body)
+        # 标签后最多取到下一个平台标签；标题里的 “Windows 下载” 没有哈希会继续向后。
+        chunk = body[found.end():end]
+        match = hash_pattern.search(chunk) or bare_hash.search(chunk)
+        if match and name == label:
+            return match.group(1).lower()
+    saw_platform_section = bool(labels)
+    # 兼容旧发布模板：当时只有 Windows 包，不能把单一哈希误发给 Linux。
+    if target == "windows" and not saw_platform_section:
+        match = hash_pattern.search(body) or bare_hash.search(body)
+        return match.group(1).lower() if match else ""
+    return ""
 
 
-def pick_asset(assets: list, version: str) -> dict | None:
-    """从发布资产中挑出 Windows x64 的 zip。
+def _platform_key() -> str:
+    if os.name == "nt":
+        return "windows-x64"
+    machine = platform.machine().lower()
+    if sys.platform.startswith("linux") and machine in ("x86_64", "amd64"):
+        return "linux-x64"
+    return ""
 
-    只认文件名同时含 `windows-x64` 与 `.zip` 的资产；多个命中时优先精确带版本号的那个。
-    """
+
+def pick_asset(assets: list, version: str, platform_key: str | None = None) -> dict | None:
+    """挑当前平台 x64 的 zip；多个命中时优先精确带版本号的资产。"""
+    key = platform_key or _platform_key()
+    if key not in ("windows-x64", "linux-x64"):
+        return None
     candidates = []
     for item in assets or []:
         name = str(item.get("name") or "")
         low = name.lower()
-        if not low.endswith(".zip") or "windows-x64" not in low:
+        if not low.endswith(".zip") or key not in low:
             continue
         url = str(item.get("browser_download_url") or "")
         if not url.startswith("https://"):
@@ -193,7 +219,7 @@ def _release_info(source: str, data: dict, page: str) -> dict:
         "html_url": str(data.get("html_url") or default_page),
         "notes": body[:_MAX_NOTES],
         "asset": asset,
-        "sha256": extract_sha256(body),
+        "sha256": extract_sha256(body, "windows" if _platform_key() == "windows-x64" else "linux"),
     }
 
 
@@ -431,6 +457,7 @@ def refresh() -> dict:
 
 
 _job_lock = threading.Lock()
+_apply_lock = threading.Lock()
 _job = {
     "state": "idle",
     "progress": 0,
@@ -461,9 +488,39 @@ def _job_busy() -> bool:
                                  "prepared", "applying")
 
 
+def _linux_install_dir() -> Path:
+    """源码部署的安装根目录；冻结 Windows 仍使用 exe 所在目录。"""
+    return Path(__file__).resolve().parent.parent
+
+
+def linux_managed_reason() -> str:
+    """返回 Linux 受管发布目录不可自动升级的原因；空串表示支持。"""
+    if not sys.platform.startswith("linux") or not _platform_key():
+        if sys.platform.startswith("linux"):
+            return "当前 Linux 架构暂不支持自动替换，请手动下载源码部署"
+        return "当前系统暂不支持自动替换，请到发布页手动下载"
+    root = _linux_install_dir()
+    if (root / ".git").exists():
+        return "这是 Git 源码工作区，为避免覆盖本地修改，请使用 git 手动更新"
+    if not (root / ".ldd-managed-install").is_file():
+        return "这是手动源码目录，未识别为受管发布包；请手动更新或改用发布包部署"
+    if not os.access(root, os.W_OK):
+        return "程序目录不可写，请按部署文档修复运行用户权限后再升级"
+    return ""
+
+
 def auto_supported() -> bool:
-    """是否具备「退出后自动替换」条件：Windows + PyInstaller 冻结运行。"""
-    return os.name == "nt" and bool(getattr(sys, "frozen", False))
+    """Windows 冻结版或带标记的 Linux x64 受管发布包可以自动替换。"""
+    if os.name == "nt":
+        return bool(getattr(sys, "frozen", False))
+    return sys.platform.startswith("linux") and not linux_managed_reason()
+
+
+def capability_reason() -> str:
+    """解释当前部署为什么不能自动升级。"""
+    if os.name == "nt":
+        return "" if auto_supported() else "源码运行仅支持检查更新，请使用 Windows 绿色版自动升级"
+    return linux_managed_reason()
 
 
 def _public_latest(info: dict | None) -> dict | None:
@@ -499,6 +556,7 @@ def status() -> dict:
     return {
         "current": app_version,
         "auto_supported": auto_supported(),
+        "auto_reason": capability_reason(),
         "platform": sys.platform,
         "frozen": bool(getattr(sys, "frozen", False)),
         "interval_hours": CHECK_INTERVAL_SEC // 3600,
@@ -529,9 +587,9 @@ def start_download() -> dict:
     if not st["has_update"]:
         raise UpdateError("当前已是最新版本")
     if not st["upgradable"]:
-        raise UpdateError("该版本缺少 Windows 安装包或 SHA256，请到发布页手动下载")
+        raise UpdateError("该版本缺少当前平台安装包或 SHA256，请到发布页手动下载")
     if not auto_supported():
-        raise UpdateError("仅 Windows 绿色版支持自动升级，请到发布页手动下载")
+        raise UpdateError(capability_reason() or "当前部署不支持自动升级，请到发布页手动下载")
     if _job_busy():
         raise UpdateError("升级任务正在进行")
 
@@ -675,8 +733,10 @@ def _probe_writable(folder: Path) -> None:
 
 
 def _install_dir() -> Path:
-    """冻结运行时的程序目录；测试里替换成临时目录。"""
-    return Path(sys.executable).resolve().parent
+    """Windows 冻结版使用 exe 目录，Linux 源码发布包使用项目根目录。"""
+    if os.name == "nt" and getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return _linux_install_dir()
 
 
 def _clean_dir(path: Path) -> None:
@@ -704,7 +764,21 @@ def sweep_leftovers(install_dir: Path | None = None) -> list[str]:
     if not base.is_dir():
         return []
     removed: list[str] = []
+    protected_backups: set[str] = set()
+    try:
+        tx_path = base / "config" / "update" / "linux-transaction.json"
+        tx = json.loads(tx_path.read_text(encoding="utf-8"))
+        if isinstance(tx, dict) and (
+                tx.get("state") == "rollback_required"
+                or tx.get("rollback_ok") is False):
+            name = str(tx.get("backup_dir") or "")
+            if re.fullmatch(r"_update_backup_linux_[A-Za-z0-9_.-]+", name):
+                protected_backups.add(name)
+    except (OSError, ValueError, TypeError):
+        pass
     for path in base.glob("_update_backup_*"):
+        if path.name in protected_backups:
+            continue
         if path.is_dir():
             _clean_dir(path)
             if not path.exists():
@@ -717,6 +791,10 @@ def sweep_leftovers(install_dir: Path | None = None) -> list[str]:
             age = 0
         if age > _STAGING_KEEP_SEC:
             _clean_dir(staging)
+            try:
+                staging.with_name(staging.name + ".linux-ready").unlink(missing_ok=True)
+            except OSError:
+                pass
             if not staging.exists():
                 removed.append(staging.name)
     return removed
@@ -917,14 +995,28 @@ def _wait_apply_started(log_path: Path, timeout: float) -> bool:
     return False
 
 
-def apply_update(shutdown) -> dict:
+def apply_update(shutdown, idle_guard=None, restart=None,
+                 listen_host: str = "127.0.0.1", listen_port: int = 8787,
+                 release_guard=None) -> dict:
     """校验升级包后在后台解压，解压完成即拉起替换脚本并请求停机。
 
     校验（含重新计算 SHA256）保持同步，失败直接抛给接口；解压与握手放到后台线程，
     接口立即返回任务状态，前端轮询查看解压进度。
     """
     if not auto_supported():
-        raise UpdateError("仅 Windows 绿色版支持自动升级，请到发布页手动下载")
+        raise UpdateError(capability_reason() or "当前部署不支持自动升级")
+    if not _apply_lock.acquire(blocking=False):
+        raise UpdateError("升级任务正在进行")
+    try:
+        return _apply_update_locked(
+            shutdown, idle_guard, restart, listen_host, listen_port, release_guard)
+    finally:
+        _apply_lock.release()
+
+
+def _apply_update_locked(shutdown, idle_guard, restart, listen_host,
+                         listen_port, release_guard) -> dict:
+    """在 apply 互斥锁内完成任务占用、校验和后台线程启动。"""
     if _job_busy():
         raise UpdateError("升级任务正在进行")
     job = get_job()
@@ -955,12 +1047,39 @@ def apply_update(shutdown) -> dict:
              error="")
     threading.Thread(target=_prepare_and_apply,
                      args=(info, zip_path, install_dir, shutdown),
+                     kwargs={"idle_guard": idle_guard, "restart": restart,
+                             "listen_host": listen_host,
+                             "listen_port": listen_port,
+                             "release_guard": release_guard},
                      daemon=True).start()
     return get_job()
 
 
+def _guard_allows(idle_guard) -> bool:
+    """守卫缺失时保持旧手动行为；提供守卫后任何异常都按不允许处理。"""
+    if idle_guard is None:
+        return True
+    try:
+        return bool(idle_guard())
+    except Exception:
+        return False
+
+
+def _wait_for_idle_or_release(idle_guard, release_guard=None) -> bool:
+    """最终守卫失败时恢复可重试状态，并解除新任务闭锁。"""
+    if _guard_allows(idle_guard):
+        return True
+    if release_guard is not None:
+        release_guard()
+    _set_job(state="ready", progress=100,
+             message="升级包已就绪，等待录制和后台任务结束", error="")
+    return False
+
+
 def _prepare_and_apply(info: dict, zip_path: Path, install_dir: Path,
-                       shutdown) -> None:
+                       shutdown, idle_guard=None, restart=None,
+                       listen_host: str = "127.0.0.1",
+                       listen_port: int = 8787, release_guard=None) -> None:
     """后台线程：解压升级包（复用已完成的暂存）→ 拉起替换脚本 → 请求停机。
 
     任何一步失败都不停机：解压失败清掉半成品并置 error；脚本没起来则保留暂存目录，
@@ -969,6 +1088,11 @@ def _prepare_and_apply(info: dict, zip_path: Path, install_dir: Path,
     expected = str(info.get("sha256") or "").lower()
     staging = _staging_dir(install_dir)
     try:
+        if sys.platform.startswith("linux"):
+            _prepare_linux_and_restart(
+                info, zip_path, install_dir, shutdown, idle_guard, restart,
+                listen_host, listen_port, release_guard)
+            return
         pkg = _staging_ready(install_dir, expected)
         if pkg is None:
             _clean_dir(staging)
@@ -994,6 +1118,8 @@ def _prepare_and_apply(info: dict, zip_path: Path, install_dir: Path,
 
         _set_job(state="prepared", progress=100,
                  message="升级文件已解压，正在切换文件")
+        if not _wait_for_idle_or_release(idle_guard, release_guard):
+            return
         script = _write_apply_script()
         cmd = [
             "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
@@ -1017,11 +1143,85 @@ def _prepare_and_apply(info: dict, zip_path: Path, install_dir: Path,
             return
         _set_job(state="applying", progress=100,
                  message="正在退出并替换文件，程序即将自动重启")
+        # Windows 的 PowerShell 替换脚本负责启动新 exe，不能再调用普通重启助手。
         shutdown()
     except UpdateError as e:
+        if release_guard is not None:
+            release_guard()
         _clean_dir(staging)
         _set_job(state="error", progress=0, message="", error=str(e))
     except Exception as e:
+        if release_guard is not None:
+            release_guard()
         _clean_dir(staging)
         _set_job(state="error", progress=0, message="",
                  error=f"升级准备失败：{e}")
+
+
+def _linux_update_helper_command(pid: int, host: str, port: int) -> list[str]:
+    """独立 Linux 更新助手命令；它等旧进程退出后才替换并启动新版本。"""
+    return [sys.executable, "-m", "recorder.linux_update", "assist",
+            "--wait-pid", str(pid), "--install-dir", str(_install_dir()),
+            "--host", host, "--port", str(port)]
+
+
+def _prepare_linux_and_restart(info: dict, zip_path: Path, install_dir: Path,
+                               shutdown, idle_guard, restart,
+                               listen_host: str, listen_port: int,
+                               release_guard=None) -> None:
+    """安全解压 Linux 包并准备一次性事务；最后空闲复查通过后才请求重启。"""
+    from recorder import autostart
+    from recorder import linux_update
+
+    staging = _staging_dir(install_dir)
+    marker = staging.with_name(staging.name + ".linux-ready")
+    package: Path | None = None
+    transaction_ready = False
+    try:
+        if not marker.is_file():
+            _clean_dir(staging)
+            marker.unlink(missing_ok=True)
+            staging.mkdir(parents=True, exist_ok=True)
+            _set_job(state="extracting", progress=0, message="正在解压 Linux 升级包")
+            package = linux_update.extract_package(zip_path, staging)
+            marker.write_text("ready", encoding="utf-8")
+        else:
+            package = linux_update.validate_package_dir(staging)
+        if package is None:
+            raise UpdateError("Linux 升级包结构不正确")
+        linux_update.verify_staged_version(package, info.get("version", ""))
+        _set_job(state="prepared", progress=100,
+                 message="升级文件已解压，等待最后空闲确认")
+        if not _wait_for_idle_or_release(idle_guard, release_guard):
+            return
+        linux_update.prepare(install_dir, package, info.get("version", ""))
+        transaction_ready = True
+        if autostart.restart_mode() == "systemd":
+            if restart is None:
+                raise UpdateError("当前 systemd 部署未提供重启能力")
+            restart()
+        else:
+            if restart is None:
+                raise UpdateError("当前启动方式不支持自动重启")
+            restart(update_command=_linux_update_helper_command(
+                os.getpid(), listen_host, listen_port))
+        _set_job(state="applying", progress=100,
+                 message="正在退出并应用 Linux 更新，程序即将自动重启")
+        shutdown()
+    except Exception as e:
+        if release_guard is not None:
+            release_guard()
+        # 重启请求失败时包与事务都可复用，回到 ready 让用户直接重试；
+        # 解压、版本或事务准备失败仍是 error，不能假装可以重启。
+        if transaction_ready and isinstance(e, (UpdateError, OSError, RuntimeError)):
+            _set_job(state="ready", progress=100,
+                     message="升级包已就绪，但重启请求失败，可重试",
+                     error=str(e))
+            return
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError:
+            pass
+        _set_job(state="error", progress=0, message="",
+                 error=f"Linux 升级准备失败：{e}")
+        raise

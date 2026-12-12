@@ -356,7 +356,9 @@ function showView(name) {
     if (previousView !== 'settings') fillSettings();
     loadTheme(); loadAth(); loadDs();
     const about = document.querySelector('.settings-tabpanel[data-panel="about"]');
-    if (about && about.classList.contains('active')) loadUpdateStatus({ silent: true });
+    if (about && about.classList.contains('active')) {
+      loadUpdateStatus({ silent: true }).then(scheduleUpdatePolling);
+    }
   }
   else stopDsPreview();   // 离开设置页：停掉弹幕预览定时器，避免在不可见面板中空转
 }
@@ -3281,7 +3283,7 @@ function switchSettingsTab(tab) {
     if (tab === 'ds') startDsPreview(); else stopDsPreview();
   }
   if (typeof stopAthPreview === 'function' && tab !== 'animated') stopAthPreview();
-  if (tab === 'about') loadUpdateStatus({ silent: true });
+  if (tab === 'about') loadUpdateStatus({ silent: true }).then(scheduleUpdatePolling);
   try { localStorage.setItem('ldd-settings-tab', tab); } catch (e) { /* ignore */ }
 }
 $$('#settingsTabs .st-tab').forEach((b) =>
@@ -3292,6 +3294,69 @@ $$('#settingsTabs .st-tab').forEach((b) =>
   /* 标签恢复失败不得中断其后的脚本求值（历史 TDZ 教训） */
   try { switchSettingsTab(tab); } catch (e) { /* ignore */ }
 })();
+
+let autostartStatusSeq = 0;
+const AUTOSTART_WINDOWS_HINT = '登录 Windows 后自动在后台启动服务（不自动打开浏览器），仅当前用户生效';
+
+/* 自启能力由后端探测；查询失败只影响这块说明，不阻塞设置表单。 */
+function renderAutostartCapability(info) {
+  const capability = $('#autostart-capability');
+  const commandWrap = $('#autostart-command-wrap');
+  const commandInput = $('#autostart-command');
+  const hint = $('#autostartHint');
+  const isWindows = info && info.platform === 'windows';
+
+  hint.textContent = isWindows
+    ? AUTOSTART_WINDOWS_HINT
+    : '登录后自动在后台启动服务（不自动打开浏览器）；当前环境的登记方式见下方说明';
+
+  commandInput.value = info && info.command ? String(info.command) : '';
+  commandWrap.hidden = !commandInput.value;
+
+  if (!info) {
+    capability.textContent = '';
+    capability.hidden = true;
+    return;
+  }
+
+  const messages = [];
+  const userWithoutLinger = info.platform === 'linux'
+    && info.scope === 'user' && info.linger === false;
+  if (info.platform === 'linux') {
+    if (userWithoutLinger) {
+      // reason 已包含同一件事的较长描述，去掉该段，避免与完整提示重复。
+      const otherReason = String(info.reason || '').split('；')
+        .filter((part) => part && !part.includes('linger')).join('；');
+      if (otherReason) messages.push(otherReason);
+      else if (info.supported === false) messages.push('当前 Linux 环境无法登记开机自启动');
+      messages.push('当前为登录后启动；未启用用户常驻（linger），重启后未登录不会自动运行。');
+    } else if (info.supported === false) {
+      messages.push(info.reason || '当前 Linux 环境无法登记开机自启动');
+    } else if (info.reason) {
+      messages.push(info.reason);
+    }
+  } else if (info.supported === false && info.reason) {
+    messages.push(info.reason);
+  }
+
+  capability.textContent = messages.join('；');
+  capability.hidden = !capability.textContent;
+}
+
+async function loadAutostartStatus() {
+  const seq = ++autostartStatusSeq;
+  try {
+    const info = await api('/api/autostart/status');
+    if (seq === autostartStatusSeq) renderAutostartCapability(info);
+  } catch (err) {
+    if (seq !== autostartStatusSeq) return;
+    const capability = $('#autostart-capability');
+    capability.textContent = '暂时无法读取开机自启动状态，不影响其它设置的查看与保存。';
+    capability.hidden = false;
+    $('#autostart-command-wrap').hidden = true;
+    $('#autostart-command').value = '';
+  }
+}
 
 /* 用服务端设置值填充设置表单，并清除脏状态 */
 function fillSettings() {
@@ -3331,13 +3396,15 @@ function fillSettings() {
   $('#swAutostart').checked = autoSup && !!s.autostart;
   $('#swAutostart').disabled = !autoSup;
   if (!autoSup) {
-    $('#autostartHint').textContent = '仅支持 Windows，当前系统无法登记开机自启动';
+    $('#autostartHint').textContent = '当前系统无法登记开机自启动，具体原因见下方能力说明';
   }
+  loadAutostartStatus();
   $('#setPoll').value = s.offline_poll_sec || 45;
   $('#setIdle').value = s.idle_stop_minutes ?? 0;
   const srcSel = $('#setUpdateSource');
   const srcVal = ['auto', 'github', 'gitee'].includes(s.update_source) ? s.update_source : 'auto';
   srcSel.value = srcVal;
+  $('#auto-update-idle').checked = !!s.auto_update_idle;
   $('#swVideoEnabled').checked = !!s.video_enabled;
   const qnSel = $('#setVideoQn');
   const qnVal = String(s.video_qn ?? 10000);
@@ -3460,7 +3527,7 @@ const SETTINGS_FIELDS = ['#setSess', '#setSalt', '#setUiFontFile', '#setDataDir'
   '#swAutoAnimatedReport', '#swAutoAnimatedMp4', '#setAnimatedReportDir',
   '#setAnimatedReportHook', '#setAnimatedMp4Hook',
   '#swSc', '#swGifts', '#swEmoticon', '#setTitleKeywords', '#swModeration', '#swAnon', '#swSanitize', '#swAutoStart',
-  '#swAutostart', '#setPoll', '#setIdle', '#setUpdateSource',
+  '#swAutostart', '#setPoll', '#setIdle', '#setUpdateSource', '#auto-update-idle',
   '#swVideoEnabled', '#setVideoQn', '#setVideoMinFree', '#setVideoDir',
   '#swClipAutoClean', '#setClipDirClean',
   '#swClipAutoDanmaku', '#setClipDirDanmaku',
@@ -3512,6 +3579,7 @@ function collectSettingsPatch() {
     offline_poll_sec: Number($('#setPoll').value) || 45,
     idle_stop_minutes: Number($('#setIdle').value) || 0,
     update_source: $('#setUpdateSource').value || 'auto',
+    auto_update_idle: $('#auto-update-idle').checked,
     video_enabled: $('#swVideoEnabled').checked,
     video_qn: Number($('#setVideoQn').value) || 10000,
     video_min_free_gb: Number($('#setVideoMinFree').value) || 5,
@@ -3584,6 +3652,9 @@ async function saveSettings() {
         applyUiFontFromSettings(state.settings);
         fillSettings();
         updateVideoDirEff();
+        if (aboutPanelVisible()) {
+          loadUpdateStatus({ silent: true }).then(scheduleUpdatePolling);
+        }
         savedAny = true;
       } catch (err) {
         failures.push(`常规设置：${err.message}`);
@@ -3759,10 +3830,100 @@ function renderNotesMarkdown(src) {
   return html.join('');
 }
 
+const AUTO_IDLE_PHASE_TEXT = {
+  watching: '正在确认录制与后台任务状态',
+  waiting: '等待录制和后台任务结束',
+  downloading: '正在下载自动升级包',
+  ready: '升级包已就绪，等待空闲后自动重启',
+  applying: '正在应用升级，程序即将重启',
+  restarting: '升级已完成，正在重启服务',
+};
+
+function renderAutoIdleStatus(auto) {
+  const el = $('#auto-idle-status');
+  if (!el) return;
+  if (!auto || typeof auto !== 'object') {
+    el.textContent = '';
+    el.hidden = true;
+    el.removeAttribute('data-tone');
+    return;
+  }
+  el.hidden = false;
+
+  const phase = String(auto.phase || '');
+  const detail = String(auto.detail || '').trim();
+  let text = '';
+  let tone = '';
+
+  if (phase === 'unsupported' || auto.supported === false) {
+    text = detail || '当前环境不支持自动升级，可手动检查并更新';
+    tone = 'warn';
+  } else if (phase === 'disabled' || auto.enabled === false) {
+    text = '已关闭，仅手动升级';
+  } else if (phase === 'failed') {
+    text = `自动升级失败：${detail || '请稍后重试，或使用手动升级'}`;
+    tone = 'err';
+    const retryValue = auto.retry_at;
+    if (retryValue !== null && retryValue !== undefined && retryValue !== ''
+        && Number.isFinite(Number(retryValue))) {
+      // 只在状态响应到达时换算一次，不在前端做秒级倒计时。
+      const minutes = Math.max(0, Math.ceil((Number(retryValue) * 1000 - Date.now()) / 60000));
+      text += `；约 ${minutes} 分钟后重试`;
+    }
+  } else {
+    const reasons = Array.isArray(auto.reasons)
+      ? auto.reasons.map((reason) => String(reason || '').trim()).filter(Boolean)
+      : [];
+    const reasonText = reasons.length
+      ? `当前忙碌：${reasons.slice(0, 3).join('、')}`
+        + (reasons.length > 3 ? `，等 ${reasons.length} 项任务结束` : '')
+      : '';
+
+    if (phase === 'downloading' || phase === 'applying' || phase === 'restarting') {
+      text = AUTO_IDLE_PHASE_TEXT[phase];
+      if (reasonText) text += `；${reasonText}`;
+      tone = 'info';
+    } else if (reasonText) {
+      text = phase === 'ready' ? `${AUTO_IDLE_PHASE_TEXT.ready}；${reasonText}` : reasonText;
+      tone = 'warn';
+    } else if (auto.idle === true) {
+      const idleSeconds = Number(auto.idle_seconds);
+      const requiredSeconds = Number(auto.required_idle_seconds);
+      const hasIdle = Number.isFinite(idleSeconds);
+      const hasRequired = Number.isFinite(requiredSeconds);
+      const elapsed = hasIdle ? Math.max(0, Math.floor(idleSeconds)) : null;
+      const required = hasRequired ? Math.max(0, Math.ceil(requiredSeconds)) : null;
+      const remaining = hasIdle && hasRequired
+        ? Math.max(0, Math.ceil(required - elapsed)) : null;
+
+      if (remaining !== null && remaining > 0) {
+        text = `当前空闲，持续约 ${remaining} 秒后可自动升级`;
+      } else if (required !== null && required > 0 && elapsed !== null) {
+        text = `当前空闲，已持续约 ${elapsed} 秒，达到 ${required} 秒稳定时长，等待自动升级`;
+      } else if (elapsed !== null) {
+        text = `当前空闲，已持续约 ${elapsed} 秒，等待自动升级`;
+      } else {
+        text = '当前空闲，满足条件后将自动升级';
+      }
+      tone = 'ok';
+    } else {
+      text = AUTO_IDLE_PHASE_TEXT[phase]
+        || detail || '正在等待自动升级条件满足';
+    }
+  }
+
+  if (auto.maintenance) {
+    text += '；升级维护中，新录制和耗时任务暂时无法提交';
+  }
+  el.textContent = text;
+  el.dataset.tone = tone;
+}
+
 /* 渲染更新面板；发布说明经 renderNotesMarkdown 转义后再上屏 */
 function renderUpdate(st) {
   if (!st) return;
   const prevCurrent = upd.last ? upd.last.current : null;
+  const prevAutoIdle = upd.last ? upd.last.auto_idle : null;
   upd.last = st;
   const job = st.job || {};
   const latest = st.latest;
@@ -3774,6 +3935,7 @@ function renderUpdate(st) {
   const srcLabel = { github: 'GitHub', gitee: 'Gitee' }[st.active_source] || '—';
   $('#updSource').textContent = st.source === 'auto' ? `${srcLabel}（自动）` : srcLabel;
   $('#updCheckedAt').textContent = updCheckedText(st.last_check_at);
+  renderAutoIdleStatus(st.auto_idle === undefined ? prevAutoIdle : st.auto_idle);
 
   $('#btnCheckUpdate').disabled = !!st.checking || busy;
   $('#btnCheckUpdate').textContent = st.checking ? '检查中…' : '检查更新';
@@ -3781,9 +3943,10 @@ function renderUpdate(st) {
   let text = '尚未检查';
   let hint = '';
   if (!st.auto_supported) {
-    hint = st.frozen
-      ? '当前系统不支持自动替换，请点到发布页手动下载。'
-      : '源码运行只支持检查更新；使用绿色版可以一键下载、替换并重启。';
+    hint = st.auto_reason
+      || (st.frozen
+        ? '当前系统不支持自动替换，请点到发布页手动下载。'
+        : '当前部署只支持检查更新；Windows 绿色版或 Linux 受管发布包可自动替换。');
   }
   if (job.state === 'downloading') {
     text = `正在下载升级包 ${job.progress || 0}%`;
@@ -3808,7 +3971,7 @@ function renderUpdate(st) {
     text = '已是最新版本';
   }
   if (st.has_update && !st.upgradable && !hint) {
-    hint = '该版本缺少 Windows 安装包或 SHA256 校验值，请到发布页手动下载。';
+    hint = '该版本缺少当前平台安装包或 SHA256 校验值，请到发布页手动下载。';
   }
   const stateEl = $('#updState');
   stateEl.textContent = text;
@@ -3872,6 +4035,44 @@ async function loadUpdateStatus(opts = {}) {
   }
 }
 
+function aboutPanelVisible() {
+  return state.view === 'settings'
+    && !!document.querySelector('.settings-tabpanel[data-panel="about"].active');
+}
+
+/* 自动升级空闲等待不需要秒级刷新；只在关于面板可见时续询。 */
+function scheduleUpdatePolling(st, delay = 10000) {
+  if (!st) return;
+  const job = st.job || {};
+  if (st.checking || ['downloading', 'verifying', 'extracting', 'prepared', 'applying']
+    .includes(job.state)) {
+    pollUpdate(job.state === 'extracting' ? 500 : 1000);
+    return;
+  }
+  const auto = st.auto_idle;
+  const activePhases = ['watching', 'waiting', 'downloading', 'ready',
+    'applying', 'restarting', 'failed'];
+  if (!aboutPanelVisible() || !auto || auto.enabled !== true
+      || auto.supported === false || !activePhases.includes(auto.phase)) return;
+
+  clearTimeout(upd.timer);
+  upd.timer = setTimeout(async () => {
+    const latest = await loadUpdateStatus({ silent: true });
+    if (!latest) return;
+    const latestJob = latest.job || {};
+    if (latestJob.state === 'ready' && upd.pendingApply) {
+      applyUpgrade();
+      return;
+    }
+    if (latest.checking || ['downloading', 'verifying', 'extracting', 'prepared', 'applying']
+      .includes(latestJob.state)) {
+      pollUpdate(latestJob.state === 'extracting' ? 500 : 1000);
+      return;
+    }
+    scheduleUpdatePolling(latest);
+  }, delay);
+}
+
 /* 轮询检查 / 下载 / 解压进度；用户确认升级后在包就绪时自动进入替换步骤 */
 function pollUpdate(delay = 1000) {
   clearTimeout(upd.timer);
@@ -3886,7 +4087,9 @@ function pollUpdate(delay = 1000) {
     if (st.checking || ['downloading', 'verifying', 'extracting', 'prepared', 'applying']
       .includes(job.state)) {
       pollUpdate(job.state === 'extracting' ? 500 : 1000);
+      return;
     }
+    scheduleUpdatePolling(st);
   }, delay);
 }
 

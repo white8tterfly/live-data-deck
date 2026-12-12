@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from recorder import following as fmod
@@ -307,6 +309,55 @@ def test_room_stop_missing_returns_200(client):
     assert client.post("/api/rooms/999999/stop").status_code == 200
 
 
+def test_idle_reasons_distinguishes_polling_and_actual_work(manager, monkeypatch):
+    """未开播轮询不阻挡；直播、文件、视频、战报、错峰和切片分别阻挡。"""
+    from recorder.models import RoomRuntime
+
+    class PendingTask:
+        def done(self):
+            return False
+
+    monkeypatch.setattr("recorder.video_recorder.active_clip_count", lambda: 0)
+    rt = RoomRuntime(room_id=5555, vup="主播甲", running=True, live_status=0)
+    manager.runtimes[5555] = rt
+    manager._last_live_end = 0.0
+    assert manager.idle_reasons() == []
+
+    rt.live_status = 1
+    assert any("直播" in reason for reason in manager.idle_reasons())
+    rt.live_status = 0
+    rt.current_file = "live.jsonl"
+    assert any("弹幕" in reason for reason in manager.idle_reasons())
+    rt.current_file = ""
+    rt.video_active = True
+    assert any("视频" in reason for reason in manager.idle_reasons())
+    rt.video_active = False
+
+    manager._bg_reports.add(PendingTask())
+    manager._bg_stagger.add(PendingTask())
+    assert any("战报" in reason for reason in manager.idle_reasons())
+    assert any("错峰" in reason for reason in manager.idle_reasons())
+    manager._bg_reports.clear()
+    manager._bg_stagger.clear()
+
+    manager._last_live_end = time.monotonic() - 10
+    assert any("下播" in reason for reason in manager.idle_reasons())
+    manager._last_live_end = time.monotonic() - 91
+    monkeypatch.setattr("recorder.video_recorder.active_clip_count", lambda: 1)
+    assert any("切片" in reason for reason in manager.idle_reasons())
+
+
+def test_idle_reasons_query_error_is_conservative(manager):
+    """房间状态读取异常时不能据此停止服务。"""
+    class BrokenRuntime:
+        @property
+        def live_status(self):
+            raise OSError("state unavailable")
+
+    manager.runtimes[1] = BrokenRuntime()
+    assert "无法确认录制任务是否结束" in manager.idle_reasons()
+
+
 def test_room_open_folder(client, manager, os_side_effects):
     """打开房间目录：不存在 404、无 current_file 409、有真实文件 200 且目标合法。"""
     assert client.post("/api/rooms/404404/open-folder").status_code == 404
@@ -326,6 +377,23 @@ def test_room_open_folder(client, manager, os_side_effects):
     target = os_side_effects["reveal"]
     assert target == f.resolve()
     assert records.resolve() in target.parents
+
+
+def test_update_maintenance_blocks_new_recording_only(client):
+    """升级闭锁拒绝批量开始录制，但允许停止、保存设置和查询状态。"""
+    from recorder import activity
+    activity.reset()
+    try:
+        activity.enter_maintenance()
+        r = client.post("/api/start-all")
+        assert r.status_code == 409
+        assert r.json()["detail"] == "即将升级，请稍后再试"
+        assert client.post("/api/stop-all").status_code == 200
+        assert client.put("/api/settings", json={"record_sc": True}).status_code == 200
+        assert client.get("/api/update/status").status_code == 200
+    finally:
+        activity.reset()
+    assert client.post("/api/start-all").status_code == 200
 
 
 def test_start_all_and_stop_all(client):

@@ -14,7 +14,15 @@ from pathlib import Path
 
 import pytest
 
-from recorder import updater
+from recorder import activity, updater
+
+
+@pytest.fixture(autouse=True)
+def _reset_activity_state():
+    """模拟停机的用例不会真的退出进程，维护锁必须逐例清理。"""
+    activity.reset()
+    yield
+    activity.reset()
 
 
 def _info(version="9.9.9", sha=None, source="github"):
@@ -91,6 +99,39 @@ def test_extract_sha256_from_release_body():
     assert updater.extract_sha256(f"SHA256：`{digest}`") == digest.lower()
     assert updater.extract_sha256(digest) == digest.lower()
     assert updater.extract_sha256("没有校验值") == ""
+
+
+def test_extract_platform_sha256_and_legacy_single_value():
+    """双平台正文各取各的哈希；旧版单值不能被 Linux 误用。"""
+    win = "a" * 64
+    linux = "b" * 64
+    body = f"### 下载\nWindows SHA256：`{win}`\nLinux SHA256：`{linux}`\n"
+    assert updater.extract_sha256(body, "windows") == win
+    assert updater.extract_sha256(body, "linux") == linux
+    legacy = f"SHA256：`{win}`"
+    assert updater.extract_sha256(legacy, "windows") == win
+    assert updater.extract_sha256(legacy, "linux") == ""
+    same_line = f"Windows SHA256: {win} | Linux SHA256: {linux}"
+    assert updater.extract_sha256(same_line, "windows") == win
+    assert updater.extract_sha256(same_line, "linux") == linux
+    reversed_line = f"Linux SHA256: {linux} | Windows SHA256: {win}"
+    assert updater.extract_sha256(reversed_line, "windows") == win
+    assert updater.extract_sha256(reversed_line, "linux") == linux
+
+
+def test_pick_linux_asset_only_for_matching_platform():
+    """Linux 不会下载 Windows 包，arm64 也不会冒充 x64。"""
+    assets = [
+        {"name": "LiveDataDeck-9.9.9-windows-x64.zip",
+         "browser_download_url": "https://x/win.zip"},
+        {"name": "LiveDataDeck-9.9.9-linux-x64.zip",
+         "browser_download_url": "https://x/linux.zip"},
+        {"name": "LiveDataDeck-9.9.9-linux-arm64.zip",
+         "browser_download_url": "https://x/arm.zip"},
+    ]
+    picked = updater.pick_asset(assets, "9.9.9", "linux-x64")
+    assert picked and picked["name"].endswith("linux-x64.zip")
+    assert updater.pick_asset(assets, "9.9.9", "linux-arm64") is None
 
 
 def test_pick_asset_prefers_versioned_windows_zip():
@@ -331,6 +372,64 @@ def test_update_apply_spawns_and_shutdowns(client, monkeypatch, isolated_paths):
     assert job["message"].startswith("正在退出并替换文件")
     # 解压产物带就绪标记，供替换脚本同盘改名
     assert (install / updater._STAGING_NAME / updater._STAGING_MARKER).is_file()
+
+
+def test_update_final_idle_guard_aborts_without_shutdown(client, monkeypatch, isolated_paths):
+    """解压后出现录制活动时不启动替换脚本、不停机，并解除维护闭锁。"""
+    info = _ready_package()
+    install = _install_path(isolated_paths)
+    stopped, spawned, released = [], [], []
+    monkeypatch.setattr(updater, "auto_supported", lambda: True)
+    monkeypatch.setattr(updater, "_install_dir", lambda: install)
+    monkeypatch.setattr(updater, "_probe_writable", lambda folder: None)
+    monkeypatch.setattr(updater, "_launch_apply",
+                        lambda *a, **k: spawned.append(1))
+    client.app.state.request_shutdown = lambda: stopped.append(1)
+    guard_calls = []
+
+    def guard():
+        guard_calls.append(1)
+        return False
+
+    job = updater.apply_update(lambda: stopped.append(1), idle_guard=guard,
+                               release_guard=lambda: released.append(1))
+    assert job["state"] in ("extracting", "prepared")
+    job = _wait_job("ready")
+    assert guard_calls and released == [1]
+    assert not stopped and not spawned
+    assert "等待录制" in job["message"]
+
+
+def test_concurrent_manual_attempt_cannot_release_first_owner(client, monkeypatch):
+    """即使两个请求都进入守卫，后一个失败也不能释放前一个请求的维护锁。"""
+    client.app.state.request_shutdown = lambda: None
+    monkeypatch.setattr(client.app.state.mgr, "idle_reasons", lambda: [])
+    releases = []
+    calls = []
+
+    def fake_apply(shutdown, idle_guard=None, restart=None,
+                   listen_host="127.0.0.1", listen_port=8787,
+                   release_guard=None):
+        calls.append(1)
+        if len(calls) == 1:
+            assert idle_guard() is True
+            releases.append(release_guard)
+            return updater.get_job()
+        assert idle_guard() is False
+        # 模拟更新器发现并发任务后报错；API 会调用本次请求自己的释放回调。
+        release_guard()
+        raise updater.UpdateError("升级任务正在进行")
+
+    monkeypatch.setattr(updater, "apply_update", fake_apply)
+
+    first = client.post("/api/update/apply")
+    second = client.post("/api/update/apply")
+
+    assert first.status_code == 200
+    assert second.status_code == 400
+    assert activity.maintenance() is True
+    releases[0]()
+    assert activity.maintenance() is False
 
 
 def test_update_apply_aborts_when_script_never_starts(client, monkeypatch, isolated_paths):

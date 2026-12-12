@@ -30,7 +30,9 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from recorder import __version__ as app_version
+from recorder import activity
 from recorder import analysis as analysis_mod
+from recorder import auto_update as auto_update_mod
 from recorder import animated_report as animated_mod
 from recorder import animated_video as animated_video_mod
 from recorder import autostart as autostart_mod
@@ -235,12 +237,33 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
             updater_mod.sweep_leftovers()
         # 每天最多一次的静默更新检查；失败不影响服务，也不阻塞启动
         updater_mod.start_auto_check()
+        coordinator = auto_update_mod.IdleUpdateCoordinator(
+            lambda: mgr.settings, mgr.idle_reasons,
+            getattr(app.state, "request_shutdown", None),
+            getattr(app.state, "request_restart", None))
+        app.state.update_coordinator = coordinator
+        coordinator.start()
         try:
             yield
         finally:
+            await coordinator.stop()
             await mgr.shutdown()
 
     app = FastAPI(title="B站直播弹幕录制器", version=app_version, lifespan=lifespan)
+
+    @app.middleware("http")
+    async def update_activity_guard(request, call_next):
+        """登记耗时操作，并在升级最后切换前拒绝新增录制 / 生成任务。"""
+        kind = activity.sensitive_request(request.method, request.url.path)
+        if not kind:
+            return await call_next(request)
+        if not activity.try_begin(kind):
+            return JSONResponse({"detail": "即将升级，请稍后再试"}, status_code=409)
+        try:
+            return await call_next(request)
+        finally:
+            activity.end(kind)
+
     ws_allowed_hosts = _install_access_guard(app, access_host)
     boot_id = uuid.uuid4().hex
 
@@ -421,10 +444,32 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
             return {"ok": False, "message": str(e)}
 
     # 在线更新
+    @app.get("/api/autostart/status")
+    async def autostart_status():
+        """返回当前平台的真实自启能力；探测失败不影响设置页其它部分。"""
+        try:
+            return await asyncio.to_thread(autostart_mod.info)
+        except Exception as e:
+            return {"supported": False, "platform": sys.platform,
+                    "enabled": False, "active": None, "scope": "",
+                    "linger": None, "reason": f"无法检查开机自启状态：{e}",
+                    "detail": "", "command": ""}
+
     @app.get("/api/update/status")
     async def update_status():
         """更新状态只读本地缓存，不访问更新源，前端可放心轮询。"""
-        return updater_mod.status()
+        data = updater_mod.status()
+        coordinator = getattr(app.state, "update_coordinator", None)
+        if coordinator is not None:
+            data["auto_idle"] = coordinator.snapshot()
+        else:
+            data["auto_idle"] = {
+                "enabled": bool(mgr().settings.auto_update_idle),
+                "supported": False, "idle": True, "reasons": [],
+                "idle_seconds": 0, "required_idle_seconds": 60,
+                "phase": "disabled", "detail": "自动升级尚未启动",
+                "retry_at": None, "maintenance": False}
+        return data
 
     @app.post("/api/update/check")
     async def update_check():
@@ -454,9 +499,26 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
         if shutdown is None:
             raise HTTPException(status_code=400,
                                 detail="当前启动方式不支持自动重启，请手动关闭程序后重新打开")
+        owner = f"manual:{uuid.uuid4().hex}"
+
+        def manual_guard() -> bool:
+            if activity.active_reasons() or mgr().idle_reasons():
+                return False
+            if not activity.enter_maintenance(owner):
+                return False
+            if activity.active_reasons() or mgr().idle_reasons():
+                activity.leave_maintenance(owner)
+                return False
+            return True
+
+        restart = getattr(app.state, "request_restart", None)
         try:
-            job = await asyncio.to_thread(updater_mod.apply_update, shutdown)
+            job = await asyncio.to_thread(
+                updater_mod.apply_update, shutdown, manual_guard, restart,
+                access_host, int(getattr(app.state, "listen_port", 8787)),
+                lambda: activity.leave_maintenance(owner))
         except updater_mod.UpdateError as e:
+            activity.leave_maintenance(owner)
             raise HTTPException(status_code=400, detail=str(e))
         return {"ok": True, "job": job}
 
@@ -667,7 +729,12 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
         """启动单房间的弹幕录制；房间不存在 404。"""
         if room_id not in mgr().runtimes:
             raise HTTPException(status_code=404, detail="房间不存在")
-        await mgr().start_room(room_id)
+        try:
+            await mgr().start_room(room_id)
+        except RuntimeError as e:
+            if "即将升级" in str(e):
+                raise HTTPException(status_code=409, detail=str(e)) from e
+            raise
         return {"ok": True}
 
     @app.post("/api/rooms/{room_id}/stop")
@@ -1118,6 +1185,10 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
         def work() -> None:
             import tempfile
 
+            with activity.busy("export"):
+                _run_mp4_work()
+
+        def _run_mp4_work() -> None:
             html_path: Path | None = None
             try:
                 job["status"] = "running"
@@ -1790,6 +1861,10 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
         async def _run() -> None:
             loop = asyncio.get_running_loop()
             tmp_files: list[Path] = []
+            with activity.busy("clip"):
+                await _run_export()
+
+        async def _run_export() -> None:
             try:
                 for i, seg in enumerate(segs):
                     job["current"] = seg["file"]

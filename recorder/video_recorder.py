@@ -218,6 +218,11 @@ def _schedule_auto_clip(rt: RoomRuntime, settings: Settings,
     task.add_done_callback(_bg_clips.discard)
 
 
+def active_clip_count() -> int:
+    """尚未完成的自动切片任务数；升级前用它判断下播后期是否收尾。"""
+    return sum(1 for task in _bg_clips if not task.done())
+
+
 async def drain_auto_clips(bus: EventBus | None = None,
                            timeout: float = AUTO_CLIP_DRAIN_TIMEOUT_SEC) -> bool:
     """等待已调度的切片任务结束；超时只告警，不阻断服务关闭。

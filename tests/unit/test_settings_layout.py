@@ -26,7 +26,7 @@ FIELD_PANELS = {
         "swAutoAnimatedReport", "swAutoAnimatedMp4", "setAnimatedReportDir",
         "setAnimatedReportHook", "setAnimatedMp4Hook",
     },
-    "about": {"setUpdateSource"},
+    "about": {"setUpdateSource", "auto-update-idle"},
 }
 VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
              "meta", "param", "source", "track", "wbr"}

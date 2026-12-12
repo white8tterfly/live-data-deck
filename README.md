@@ -143,21 +143,48 @@ python run.py
 
 ### 方式三：Linux 服务器部署
 
-服务器不需要桌面环境。托盘、开机自启、自动替换升级这三项 Windows 专属能力会自动降级，其余功能一致。
+服务器不需要桌面环境。Windows 托盘不可用；systemd 开机自启、网页重启和受管发布包的自动替换升级可在 Ubuntu / Debian 等常规 systemd 发行版使用。Git 克隆目录为避免覆盖本地改动，不执行网页自动替换。
+
+**准备环境**
 
 ```bash
 # 以 Debian / Ubuntu 为例，其它发行版替换包名
-sudo apt install python3 python3-venv ffmpeg fonts-noto-cjk
+sudo apt update
+sudo apt install python3 python3-venv fonts-noto-cjk
 
-cd /opt && sudo git clone https://github.com/white8tterfly/live-data-deck.git
+# 只有视频直录、切片、字幕烧录需要 ffmpeg；纯弹幕录制和 PNG 战报可不装
+sudo apt install ffmpeg
+```
+
+**A. 受管发布包（推荐需要网页自动升级时使用）**
+
+从 Release 下载 `LiveDataDeck-<版本>-linux-x64.zip`，核对同页 Linux SHA256 后解压到 `/opt/live-data-deck`。包内 `.ldd-managed-install` 是受管目录标记，不要删除。
+
+```bash
+sudo useradd --system --home /opt/live-data-deck --shell /usr/sbin/nologin livedeck
+sudo mkdir -p /opt/live-data-deck
+sudo chown -R livedeck:livedeck /opt/live-data-deck
+cd /opt/live-data-deck
+sudo -u livedeck python3 -m venv .venv
+sudo -u livedeck .venv/bin/python -m pip install -r requirements.txt
+```
+
+升级只替换白名单中的程序文件，保留 `config/`、`data/`、`.venv/`、`.env`、`hooks/` 和自定义字体。运行用户必须对安装目录有写权限；若代码属于 root，应在每次升级前由管理员调整所有者，不要把 sudo 密码填进网页。
+
+**B. Git 源码部署**
+
+```bash
+cd /opt
+sudo git clone https://github.com/white8tterfly/live-data-deck.git
 sudo chown -R "$USER" live-data-deck && cd live-data-deck
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-
 TZ=Asia/Shanghai python run.py --no-browser
 ```
 
-Windows 绿色版已自带 Noto Sans SC 等四款 OFL 字体。Linux 源码运行建议安装 `fonts-noto-cjk`，并可自动识别系统里已装的其它中文字体（文泉驿等），或在设置页手动指定字体文件；微软雅黑选项在没有该字体的系统上会回退到 Noto / 系统中文字体。主界面与战报的预设、自定义路径均可分别配置。
+Git 部署升级时手动执行 `git pull`、按需更新依赖，再重启服务。含 `.git` 的目录不会被网页自动覆盖。
+
+**远程访问**
 
 默认只监听 `127.0.0.1:8787`，远程访问推荐 SSH 隧道：
 
@@ -165,36 +192,48 @@ Windows 绿色版已自带 Noto Sans SC 等四款 OFL 字体。Linux 源码运�
 ssh -L 8787:127.0.0.1:8787 user@your-server
 ```
 
-Web 界面没有登录鉴权，不要把 `--host 0.0.0.0` 直接暴露公网；确需公网访问时，在前面加带身份验证的反向代理。
+然后在本机浏览器打开 `http://127.0.0.1:8787`。Web 界面没有登录鉴权，不要把 `--host 0.0.0.0` 直接暴露公网；确需公网访问时，在前面加 HTTPS 和身份验证，并同步收紧云安全组。程序不会自动修改防火墙或安全组。
 
-后台常驻用 systemd（按实际路径与运行用户调整）：
+**systemd 常驻与开机自启**
 
-```ini
-# /etc/systemd/system/live-data-deck.service
-[Unit]
-Description=Live Data Deck
-After=network-online.target
-
-[Service]
-Type=simple
-User=livedeck
-WorkingDirectory=/opt/live-data-deck
-Environment=TZ=Asia/Shanghai
-ExecStart=/opt/live-data-deck/.venv/bin/python run.py --no-browser
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-```
+推荐使用随包脚本，它会生成含更新事务入口、优雅停机等待和 `Restart=on-failure` 的 unit：
 
 ```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now live-data-deck
+# 系统级服务，运行用户按实际情况修改；需要 root
+sudo .venv/bin/python packaging/install_linux_systemd.py \
+  --user livedeck --scope system --host 127.0.0.1 --port 8787 --enable-now
+
+sudo systemctl status live-data-deck --no-pager
 sudo journalctl -u live-data-deck -f
 ```
 
-升级时 `git pull` 并重装依赖，再 `sudo systemctl restart live-data-deck`。程序目录必须可写，`config/` 与 `data/` 都落在该目录下。
+没有 root 时可安装用户级服务：
+
+```bash
+.venv/bin/python packaging/install_linux_systemd.py \
+  --user "$USER" --scope user --enable-now
+# 未启用 linger 前，只有该用户登录后才会运行；真正开机无人登录也运行需管理员执行：
+sudo loginctl enable-linger "$USER"
+systemctl --user status live-data-deck --no-pager
+```
+
+网页「设置 → 基本设置」的开机自启开关会优先复用已有 unit，不会覆盖管理员手写配置；缺少权限时会显示原因和可复制的处理命令。`Restart=on-failure` 下异常退出会自动恢复，主动点击「退出服务」保持停止；网页「重启服务」与升级重启会明确请求 systemd 重启。
+
+**空闲自动升级**
+
+在「设置 → 关于与更新」开启「无人录制时自动升级」（默认关闭）。只有没有直播/弹幕写入、视频直录、战报、切片、导出、MP4、AI 分析等任务，并连续空闲约 60 秒后才进入替换。未开播房间继续轮询不视为录制；最后退出前还会复查，并短暂拒绝新的录制和生成任务。
+
+也可以手动检查更新并点「立即升级」。Linux 仅支持 x86_64 受管发布包；arm64、Git 工作区和只读目录请手动更新。systemd 模式在重启后的启动早期应用一次性事务，直接运行模式由独立助手等待旧进程退出后替换并拉起。旧代码备份位于安装目录 `_update_backup_linux_*`，事务记录位于 `config/update/linux-transaction.json`；失败会回滚并只消费一次，不会每次启动重复覆盖。
+
+**备份、数据与 2GB 内存服务器**
+
+- 至少备份 `config/`（含加密凭证与本机配置）和需要保留的 `data/`；恢复时先停止服务，再还原文件并限制目录权限。
+- 升级和录制都需要额外磁盘空间。40GB 系统盘若已使用约 33GB，应先清理旧视频、临时文件和系统快照，再预留发布包、双份代码备份与录制空间；建议至少保留 10GB 可用。
+- 2 核 / 2GB 内存适合多房间弹幕录制、分析和 PNG 战报。若只录制弹幕、不做视频直录，主要持续开销是长连接、轮询和文本落盘；战报 MP4 仍需无头 Chrome 逐帧绘制和 x264 编码，建议手动、串行生成，先观察耗时与内存，不要多个房间同时自动出片。已有约 2GB swap 可缓解峰值，但不能替代内存。
+- 战报视频生成与 B 站投稿是两个独立步骤：本项目目前不提供 B 站自动投稿，生成后的 MP4 需通过现有 B 站投稿流程上传。3Mbps 带宽的实际上行约 0.375MB/s，大视频上传耗时以现场网络为准。
+- 视频直录和远程播放会消耗磁盘与带宽，不要把录制目录直接暴露为公网静态站点。
+
+Windows 绿色版已自带 Noto Sans SC 等四款 OFL 字体。Linux 源码运行建议安装 `fonts-noto-cjk`，并可自动识别系统里已装的其它中文字体（文泉驿等），或在设置页手动指定字体文件；微软雅黑选项在没有该字体的系统上会回退到 Noto / 系统中文字体。主界面与战报的预设、自定义路径均可分别配置。
 
 ## 使用
 

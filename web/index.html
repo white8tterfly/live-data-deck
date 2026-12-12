@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>直播数据舱 · B站直播全数据录制与分析</title>
 <!-- 静态资源带 ?v=N 防缓存版本号：改动对应文件后把 N 加一，浏览器才会加载新版本 -->
-<link rel="stylesheet" href="/styles.css?v=106">
+<link rel="stylesheet" href="/styles.css?v=108">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23fb7299'/%3E%3Cstop offset='1' stop-color='%236fa8c4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='48' height='48' rx='12' fill='url(%23g)'/%3E%3Cg fill='%23fff'%3E%3Ccircle cx='14.1' cy='24' r='3.7'/%3E%3Crect x='21.1' y='17.9' width='4' height='12.2' rx='2' fill-opacity='.9'/%3E%3Crect x='27.5' y='12.8' width='4' height='22.4' rx='2'/%3E%3Crect x='33.9' y='20.5' width='4' height='7' rx='2' fill-opacity='.72'/%3E%3C/g%3E%3C/svg%3E">
 <script>
 /* 主题尽早生效，避免日间模式下先闪一屏深色 */
@@ -472,9 +472,14 @@
             <input class="input" id="setLogDir" type="text" placeholder="留空 = 数据目录下 logs/">
             <div class="hint">运行日志按天滚动保存为 <code>app.log</code>，自动保留最近 14 天；生效路径：<code class="eff-path" id="logDirEff" data-open="logs" title="点击在文件管理器中打开当前已生效的日志目录">—</code></div>
           </div>
-          <div class="switch-row"><div><div class="sw-title">开机自启动</div>
-            <div class="hint" id="autostartHint">登录 Windows 后自动在后台启动服务（不自动打开浏览器），仅当前用户生效</div></div>
-            <input type="checkbox" id="swAutostart"></div>
+          <div class="switch-row autostart-row"><div class="autostart-copy"><div class="sw-title">开机自启动</div>
+            <div class="hint" id="autostartHint">开机后自动在后台启动服务（不自动打开浏览器）；具体登记方式取决于当前系统与权限</div>
+            <div class="hint autostart-capability" id="autostart-capability" hidden></div>
+            <div class="autostart-command" id="autostart-command-wrap" hidden>
+              <label for="autostart-command">当前启动命令（只读，可选择复制）</label>
+              <input class="input" id="autostart-command" type="text" readonly spellcheck="false">
+            </div></div>
+            <input type="checkbox" id="swAutostart" aria-describedby="autostartHint autostart-capability"></div>
         </div>
       </div><!-- /settings-grid：基本设置 -->
       </div><!-- /settings-tabpanel：base -->
@@ -1081,7 +1086,7 @@
       <div class="settings-tabpanel" data-panel="about">
         <div class="panel">
           <div class="panel-title">关于与更新
-            <span class="muted">启动后每天自动检查一次 · 仅 Windows 绿色版支持一键替换升级</span>
+            <span class="muted">启动后每天自动检查一次 · 自动替换支持 Windows 绿色版与 Linux x64 受管发布包</span>
           </div>
 
           <div class="upd-head">
@@ -1108,6 +1113,15 @@
               <option value="gitee">Gitee</option>
             </select>
             <span class="hint inline">自动模式同时检查两端，优先使用响应更快的一方</span>
+          </div>
+
+          <div class="switch-row upd-idle-row">
+            <div class="upd-idle-copy">
+              <div class="sw-title">无人录制时自动升级</div>
+              <div class="hint">没有直播录制、视频直录和战报/切片/导出等后台任务时才自动下载并重启；未开播的房间继续轮询不影响升级。默认关闭。</div>
+              <div class="hint upd-idle-status" id="auto-idle-status" role="status" aria-live="polite" hidden></div>
+            </div>
+            <input type="checkbox" id="auto-update-idle" aria-describedby="auto-idle-status">
           </div>
 
           <div class="upd-actions">
@@ -1417,5 +1431,5 @@
 <!-- 脚本同样带 ?v=N 防缓存，改对应 js 后把 N 加一 -->
 <script src="/onboarding.js?v=17"></script>
 <script src="/pulse-strip.js?v=10"></script>
-<script src="/app.js?v=136"></script>
+<script src="/app.js?v=138"></script>
 <script src="/animated-report-settings.js?v=16"></script>

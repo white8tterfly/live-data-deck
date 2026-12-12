@@ -36,6 +36,28 @@ def test_settings_invalid_values_400(client):
                       json={"offline_poll_sec": -1}).status_code == 400
 
 
+def test_auto_update_idle_default_and_persistence(client, manager, isolated_paths):
+    """自动升级默认关闭，开启后保存并从磁盘重新加载仍然有效。"""
+    assert client.get("/api/state").json()["settings"]["auto_update_idle"] is False
+    r = client.put("/api/settings", json={"auto_update_idle": True})
+    assert r.status_code == 200
+    assert r.json()["auto_update_idle"] is True
+    from recorder.config import SettingsStore
+    assert SettingsStore().settings.auto_update_idle is True
+
+
+def test_autostart_status_endpoint(client, monkeypatch):
+    """自启能力接口返回平台、权限和提示；探测异常也不影响设置页。"""
+    monkeypatch.setattr(autostart_mod, "info", lambda: {
+        "supported": False, "platform": "linux", "enabled": False,
+        "active": None, "scope": "user", "linger": False,
+        "reason": "用户总线不可用", "detail": "", "command": ""})
+    body = client.get("/api/autostart/status").json()
+    assert body["platform"] == "linux"
+    assert body["linger"] is False
+    assert "用户总线" in body["reason"]
+
+
 def test_settings_update_source_choices(client):
     """更新源只接受 auto / github / gitee，保存后回显。"""
     r = client.put("/api/settings", json={"update_source": "Gitee"})

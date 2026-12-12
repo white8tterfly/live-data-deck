@@ -51,7 +51,8 @@ _BOOL_FIELDS = ("record_sc", "record_gifts", "filter_pure_emoticon",
                 "anonymize", "sanitize_text", "auto_start", "autostart",
                 "video_enabled", "llm_auto_analyze", "auto_report",
                 "auto_animated_report", "auto_animated_mp4",
-                "clip_auto_clean", "clip_auto_danmaku")
+                "clip_auto_clean", "clip_auto_danmaku",
+                "auto_update_idle")
 _INT_FIELDS = ("offline_poll_sec", "idle_stop_minutes",
                "video_qn", "video_min_free_gb")
 _STR_FIELDS = ("anon_salt", "data_dir", "records_subdir", "weak_subdir",
@@ -301,6 +302,8 @@ class Settings:
     autostart: bool = False              # 登录 Windows 后自动起服务（默认关）
     # 在线更新源：auto=两端自动测速择优，github / gitee=固定单源
     update_source: str = "auto"
+    # 只在实际录制与后期任务结束后自动升级；默认关闭，避免无人确认时重启
+    auto_update_idle: bool = False
     # 主界面与原生启动窗字体：空串=内置 Noto，预设 ID 或本机字体文件路径
     ui_font: str = ""
     # 后处理去重：关心用户名单（全量保留，不去重）

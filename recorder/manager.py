@@ -20,6 +20,7 @@ from pathlib import Path
 
 import httpx
 
+from . import activity
 from . import protocol as P
 from .config import Settings, SettingsStore, Target, TargetStore
 from .events import EventBus
@@ -86,6 +87,7 @@ class RecorderManager:
         self._idle_task: asyncio.Task | None = None
         self._bg_stagger: set[asyncio.Task] = set()
         self._bg_reports: set[asyncio.Task] = set()
+        self._last_live_end = 0.0
         self.started_at = 0.0
 
     # 生命周期
@@ -260,6 +262,8 @@ class RecorderManager:
 
     async def start_room(self, room_id: int) -> None:
         """启动一个房间的录制任务；已在运行则直接返回。"""
+        if activity.maintenance():
+            raise RuntimeError("即将升级，请稍后再试")
         rt = self.runtimes.get(room_id)
         if not rt:
             raise KeyError(f"房间 {room_id} 不存在")
@@ -297,6 +301,7 @@ class RecorderManager:
         由录制协程的消息处理同步调用，这里只做一次轻量判断与建任务，
         真正的读文件 / 渲染放线程池，避免卡住 WS 收尾。
         """
+        self._last_live_end = time.monotonic()
         if not (self.settings.auto_report or self.settings.auto_animated_report
                 or self.settings.auto_animated_mp4):
             return
@@ -637,6 +642,36 @@ class RecorderManager:
                                  f"全部房间关播已满 {minutes} 分钟，自动停止录制")
                     await self.stop_all()
                     return
+
+    def idle_reasons(self) -> list[str]:
+        """汇总影响重启的录制与后期任务；查询异常时保守返回忙碌。"""
+        reasons: list[str] = []
+        try:
+            for rt in self.runtimes.values():
+                if rt.live_status == 1 and self.is_running(rt.room_id):
+                    reasons.append("直播间正在直播或等待下播收尾")
+                    break
+                if rt.current_file:
+                    reasons.append("弹幕记录文件尚未关闭")
+                    break
+                if rt.video_active:
+                    reasons.append("视频直录尚未结束")
+                    break
+            pending_reports = [t for t in self._bg_reports if not t.done()]
+            pending_stagger = [t for t in self._bg_stagger if not t.done()]
+            if pending_reports:
+                reasons.append("自动战报或产物脚本尚未完成")
+            if pending_stagger:
+                reasons.append("房间正在错峰启动录制")
+            if self._last_live_end and time.monotonic() - self._last_live_end < 90:
+                reasons.append("刚下播，正在等待战报和切片任务启动")
+            from .video_recorder import active_clip_count
+            if active_clip_count():
+                reasons.append("自动切片或字幕收尾尚未完成")
+        except Exception as e:
+            self.bus.log("warning", f"检查录制活动状态失败，暂缓自动升级：{e}")
+            reasons.append("无法确认录制任务是否结束")
+        return list(dict.fromkeys(reasons))
 
     # 状态聚合
     def snapshot(self) -> dict:
