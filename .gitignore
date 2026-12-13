@@ -6,6 +6,7 @@ config/report_theme.json
 config/animated_report_theme.json
 config/danmaku_style.json
 config/update_state.json
+config/bili_publish.json
 
 # ===== 录制数据（弹幕/弱标签含用户言论，本地留存） =====
 data/
@@ -31,4 +32,18 @@ Thumbs.db
 # ===== PyInstaller 打包产物 =====
 build/
 dist/
+
+# B 站投稿钩子的凭证与运行文件（源码和非秘密示例不忽略）
+hooks/bilibili-pipeline/cookies*.json
+hooks/bilibili-pipeline/cookies*.json.bak-*
+hooks/bilibili-pipeline/.web_submit_cookie.json
+hooks/bilibili-pipeline/.qrcode.json
+hooks/bilibili-pipeline/qrcode*.json
+hooks/bilibili-pipeline/publish_config.json
+hooks/bilibili-pipeline/qr*.png
+hooks/bilibili-pipeline/*qr*.png
+hooks/bilibili-pipeline/.ldd_home.txt
+hooks/bilibili-pipeline/.state/
+hooks/bilibili-pipeline/state/
+hooks/bilibili-pipeline/logs/
 

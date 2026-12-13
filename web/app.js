@@ -512,6 +512,17 @@ function onEvent(type, data) {
 
 /* 用 /api/state 快照刷新全局 state，并重渲染当前可见视图 */
 function applyState(s) {
+  if (s.version) {
+    const badge = $('#verBadge');
+    if (badge) {
+      const dot = $('#verDot');
+      badge.textContent = `非官方 · v${s.version}`;
+      if (dot) {
+        dot.id = 'verDot';
+        badge.appendChild(dot);
+      }
+    }
+  }
   if (s.boot_id) {
     if (restarting && restartDisconnected && bootId && s.boot_id !== bootId) {
       restarting = false;

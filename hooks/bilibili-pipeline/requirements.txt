@@ -1,0 +1,4 @@
+biliup==1.1.29
+aiohttp>=3.9
+Pillow>=10.0
+segno>=1.6

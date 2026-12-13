@@ -20,6 +20,7 @@ from pathlib import Path
 
 import httpx
 
+from . import __version__
 from . import activity
 from . import protocol as P
 from .config import Settings, SettingsStore, Target, TargetStore
@@ -701,6 +702,7 @@ class RecorderManager:
             for k in totals:
                 totals[k] += r["counters"].get(k, 0)
         return {
+            "version": __version__,
             "server_time": time.time(),
             "uptime": int(time.time() - self.started_at) if self.started_at else 0,
             "recording": running > 0,

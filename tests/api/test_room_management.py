@@ -10,6 +10,9 @@ import time
 import pytest
 
 from recorder import following as fmod
+from server import app as app_mod
+
+_REAL_REVEAL_IN_OS = app_mod._reveal_in_os
 
 
 def _raiser(exc: Exception):
@@ -48,6 +51,22 @@ def test_open_log_and_data_folder(client, os_side_effects, isolated_paths):
     r2 = client.post("/api/data/open-folder")
     assert r2.status_code == 200
     assert os_side_effects["reveal"] == data_dir
+
+
+@pytest.mark.tc("TC-CLD-E12")
+def test_linux_open_folder_without_desktop(monkeypatch, tmp_path):
+    """无图形会话时直接给出可读原因，不启动 xdg-open。"""
+    monkeypatch.setattr(app_mod, "_reveal_in_os", _REAL_REVEAL_IN_OS)
+    monkeypatch.setattr(app_mod.sys, "platform", "linux")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+
+    def forbidden_popen(*_args, **_kwargs):
+        raise AssertionError("无图形会话时不应启动 xdg-open")
+
+    monkeypatch.setattr(app_mod.subprocess, "Popen", forbidden_popen)
+    with pytest.raises(OSError, match="没有可用的图形桌面"):
+        app_mod._reveal_in_os(tmp_path)
 
 
 # 目标 CRUD

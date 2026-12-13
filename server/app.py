@@ -14,6 +14,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -113,7 +114,12 @@ def _reveal_in_os(target: Path) -> None:
         args = ["open", "-R", str(target)] if target.is_file() else ["open", str(target)]
         subprocess.Popen(args)
     else:
-        subprocess.Popen(["xdg-open", str(target.parent if target.is_file() else target)])
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            raise OSError("当前服务没有可用的图形桌面，请通过 SSH 隧道或文件管理器访问该目录")
+        opener = shutil.which("xdg-open")
+        if not opener:
+            raise OSError("未找到 xdg-open，无法打开文件管理器")
+        subprocess.Popen([opener, str(target.parent if target.is_file() else target)])
 
 
 def _authority(value: str, *, origin: bool = False):
