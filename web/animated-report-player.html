@@ -847,11 +847,11 @@ __FONT_CSS__
     });
   }
 
-  function chartLayout(maxValue = 0, format = fmtInt) {
+  function chartLayout(maxValue = 0, format = fmtInt, topY = 245 * U) {
     setFont(13, 400, true);
     const axisText = format(maxValue);
     const axisW = Math.min(CW * .38, ctx.measureText(axisText).width + 26 * U);
-    return { x: M + axisW, y: 245 * U, w: CW - axisW - 20 * U, h: H - 440 * U };
+    return { x: M + axisW, y: topY, w: CW - axisW - 20 * U, h: H - 440 * U - (topY - 245 * U) };
   }
 
   function timeTicks(points) {
@@ -886,7 +886,7 @@ __FONT_CSS__
     }
     panel(M, 205 * U, CW, H - 360 * U);
     const maxValue = Math.max(...points.map((p) => Number(p[1]) || 0), 1) * 1.12;
-    const chart = chartLayout(maxValue, options.format);
+    const chart = chartLayout(maxValue, options.format, options.top);
     const peakIndex = points.reduce((best, p, i) =>
       Number(p[1]) > Number(points[best][1]) ? i : best, 0);
     const reveal = easeInOut((local - .08) / .64);
@@ -973,11 +973,54 @@ __FONT_CSS__
       empty: '本场没有房间观众采样，不显示曲线'
     });
   }
+  function revBreakdownItems() {
+    return [
+      { label: 'SC', value: `${fmtInt(summary.sc_count || 0)} 条 · ${fmtMoney(summary.sc_amount || 0)}` },
+      { label: '金礼物', value: `${fmtInt(summary.gift_count || 0)} 件 · ${fmtMoney(summary.gift_amount || 0)}` },
+      { label: '大航海', value: `${fmtInt(summary.guard_count || 0)} 笔 · ${fmtMoney(summary.guard_amount || 0)}` },
+      { label: '总营收', value: fmtMoney(summary.revenue || 0), accent: true }
+    ];
+  }
+  function drawRevenueBreakdown(local) {
+    // 四列明细与静态战报口径一致；数值随入场进度从 0 增长到最终值
+    const p = easeOut(clamp((local - .02) / .42));
+    const items = revBreakdownItems();
+    const left = M + 24 * U, right = M + CW - 24 * U;
+    const colW = (right - left) / items.length;
+    const top = 232 * U;
+    ctx.save();
+    items.forEach((item, i) => {
+      const x = left + i * colW;
+      if (i) {
+        ctx.strokeStyle = hexAlpha(COLOR.border, .9);
+        ctx.lineWidth = U;
+        ctx.beginPath();
+        ctx.moveTo(x, top - 4 * U);
+        ctx.lineTo(x, top + 42 * U);
+        ctx.stroke();
+      }
+      const pad = 12 * U;
+      text(item.label, x + pad, top + 6 * U, 13, COLOR.text3);
+      const scaled = item.accent ? fmtMoney((summary.revenue || 0) * p) : null;
+      let value = item.value;
+      if (item.accent) value = scaled;
+      else if (p < 1) {
+        value = item.value.replace(/([\d,]+(?:\.\d+)?)/g, (m) => m === '0' ? m :
+          String(Math.round(Number(m.replace(/,/g, '')) * p)));
+      }
+      fitText(value, x + pad, top + 34 * U, colW - pad * 2, 17,
+        item.accent ? COLOR.gold : COLOR.text, item.accent ? 700 : 500,
+        10, 'left', true, true);
+    });
+    ctx.restore();
+  }
   function drawRevenue(local) {
     drawLineChart(summary.rev_series, local, {
       color: COLOR.gold, fill: COLOR.gold, format: (v) => `¥${fmtInt(v)}`,
+      top: 316 * U,
       empty: '本场没有 SC / 礼物 / 大航海营收，不显示曲线'
     });
+    drawRevenueBreakdown(local);
   }
 
   function drawDmBars(local) {

@@ -657,9 +657,22 @@ def _sec_cards(img, d, s, th, pal, fonts, x, y, w):
     return y + rows * ch + (rows - 1) * gap + 24
 
 
+def _rev_breakdown_items(s):
+    """营收明细四列：SC / 金礼物 / 大航海的数量与金额，最后一列为总营收。
+
+    返回 [(标签, 取值, 是否高亮)]，静态战报营收区块与测试共用；旧 summary 缺字段按 0。
+    """
+    return [
+        ("SC", f"{s.get('sc_count', 0)} 条 · ¥{_fmt_n(s.get('sc_amount', 0))}", False),
+        ("金礼物", f"{s.get('gift_count', 0)} 件 · ¥{_fmt_n(s.get('gift_amount', 0))}", False),
+        ("大航海", f"{s.get('guard_count', 0)} 笔 · ¥{_fmt_n(s.get('guard_amount', 0))}", False),
+        ("总营收", f"¥{_fmt_n(s.get('revenue', 0))}", True),
+    ]
+
+
 def _sec_revenue(img, d, s, th, pal, fonts, x, y, w):
-    """营收曲线区：按分钟汇总 SC / 金礼物 / 大航海金额；无营收时画空态。"""
-    rev_h = 400 if th.orientation == "landscape" else 300
+    """营收曲线区：顶部四列明细（SC / 金礼物 / 大航海 / 总营收），下方按分钟折线。"""
+    rev_h = 458 if th.orientation == "landscape" else 366
     _panel(d, img, x, y, w, rev_h, pal)
     f_h2 = fonts.get(20, bold=True)
     title = "营收曲线"
@@ -675,11 +688,29 @@ def _sec_revenue(img, d, s, th, pal, fonts, x, y, w):
             sub = sub[:-1]
         sub += "…"
     d.text((sub_x, y + 22), sub, font=f_sub, fill=pal.text3)
+
+    # 明细条：四等分列，总营收金色突出，列间用细竖线分隔；文字超宽逐号缩小
+    band_y = y + 58
+    band_h = 56
+    col_w = max(1.0, (w - 40) / 4)
+    f_lb = fonts.get(12)
+    for i, (label, value, accent) in enumerate(_rev_breakdown_items(s)):
+        cx = x + 20 + i * col_w
+        if i:
+            d.line([(cx, band_y + 8), (cx, band_y + band_h - 8)],
+                   fill=pal.border, width=1)
+        pad = 12
+        d.text((cx + pad, band_y + 2), label, font=f_lb, fill=pal.text3)
+        f_val, _ = _fit_font(d, value, fonts, 16, col_w - pad * 2,
+                             min_size=9, bold=accent)
+        d.text((cx + pad, band_y + 25), value, font=f_val,
+               fill=pal.gold if accent else pal.text)
+
     if s["has_rev"]:
-        _draw_rev_curve(d, s, x + 24, y + 64, w - 48, rev_h - 96, pal, fonts,
+        _draw_rev_curve(d, s, x + 24, y + 128, w - 48, rev_h - 160, pal, fonts,
                         _curve_domain(s))
     else:
-        _draw_empty(d, x + 24, y + 80, w - 48, rev_h - 120,
+        _draw_empty(d, x + 24, y + 132, w - 48, rev_h - 168,
                     "本场无 SC / 金礼物 / 大航海营收，暂无曲线数据", pal, fonts)
     return y + rev_h + 16
 
