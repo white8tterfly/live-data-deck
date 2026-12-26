@@ -207,11 +207,11 @@ __FONT_CSS__
   const CARD_LABELS = {
     aud_peak: '峰值房间观众', danmaku: '弹幕总数', users: '发言观众',
     pop_peak: '峰值人气', pop_avg: '平均人气', revenue: '总营收',
-    sc: 'SC 条数 / 金额', gift: '金礼物营收', dm_peak: '弹幕峰值',
-    rate: '互动速率', watched: '累计看过'
+    sc: 'SC 条数 / 金额', gift: '金礼物营收', guard: '大航海营收',
+    dm_peak: '弹幕峰值', rate: '互动速率', watched: '累计看过'
   };
   const CARD_ORDER = ['aud_peak', 'danmaku', 'users', 'pop_peak', 'pop_avg',
-    'revenue', 'sc', 'gift', 'dm_peak', 'rate', 'watched'];
+    'revenue', 'sc', 'gift', 'guard', 'dm_peak', 'rate', 'watched'];
 
   const canvas = document.getElementById('canvas');
   const ctx = canvas.getContext('2d', { alpha: false });
@@ -420,7 +420,7 @@ __FONT_CSS__
     text(`${String(index + 1).padStart(2, '0')} / ${String(scenes.length).padStart(2, '0')}`,
       W - M, 68 * U, 16, COLOR.text3, 400, 'right', 'alphabetic', true);
     if (theme.show_footer !== false) {
-      const note = theme.footer_note || '营收口径：SC + 金礼物（金瓜子÷1000），免费礼物不计';
+      const note = theme.footer_note || '营收口径：SC + 金礼物 + 大航海（金瓜子÷1000），免费礼物不计';
       fitText(note, M, H - 42 * U, CW, 14, COLOR.text3, 400, 10);
     }
     if (scene.id !== 'summary') {
@@ -792,6 +792,7 @@ __FONT_CSS__
       case 'revenue': return summary.has_rev || Number(summary.revenue) ? fmtMoney((Number(summary.revenue) || 0) * p) : '¥0';
       case 'sc': return `${fmtInt((summary.sc_count || 0) * p)} / ${fmtMoney((summary.sc_amount || 0) * p)}`;
       case 'gift': return `${fmtMoney((summary.gift_amount || 0) * p)}（${fmtInt((summary.gift_count || 0) * p)}件）`;
+      case 'guard': return `${fmtMoney((summary.guard_amount || 0) * p)}（${fmtInt((summary.guard_count || 0) * p)}笔）`;
       case 'dm_peak': return `${n(summary.dm_peak && summary.dm_peak.count)} 条/分`;
       case 'rate': {
         const rate = summary.span_sec ? summary.danmaku / summary.span_sec * 60 : 0;
@@ -802,7 +803,8 @@ __FONT_CSS__
     }
   }
   function cardColor(key) {
-    if (key === 'revenue' || key === 'sc' || key === 'watched') return COLOR.gold;
+    if (key === 'revenue' || key === 'sc' || key === 'gift' || key === 'guard'
+      || key === 'watched') return COLOR.gold;
     if (key === 'pop_peak') return COLOR.primary;
     if (key === 'aud_peak' || key === 'rate') return COLOR.blue;
     return COLOR.text;
@@ -838,7 +840,7 @@ __FONT_CSS__
       panel(x, y + dy, cardW, cardH);
       text(CARD_LABELS[key] || key, x + 22 * U, y + dy + 42 * U,
         PORTRAIT ? 18 : 17, COLOR.text2);
-      const valueSize = key === 'gift' || key === 'sc' ? 28 : 38;
+      const valueSize = key === 'gift' || key === 'guard' || key === 'sc' ? 28 : 38;
       fitText(cardValue(key, p), x + 22 * U, y + dy + cardH * .70,
         cardW - 44 * U, valueSize, cardColor(key), 700, 13, 'left', true);
       ctx.restore();
@@ -974,7 +976,7 @@ __FONT_CSS__
   function drawRevenue(local) {
     drawLineChart(summary.rev_series, local, {
       color: COLOR.gold, fill: COLOR.gold, format: (v) => `¥${fmtInt(v)}`,
-      empty: '本场没有 SC 或金礼物营收，不显示曲线'
+      empty: '本场没有 SC / 礼物 / 大航海营收，不显示曲线'
     });
   }
 

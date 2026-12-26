@@ -3,7 +3,8 @@
 数据口径：
 - 人气值（popularity）来自 WS op=3 心跳应答（25s 粒度），是 B 站平台加权
   指标，非真实独立人数；旧版录制文件没有该字段，曲线区显示缺数据提示
-- 营收 = SC 金额(price_rmb) + 金礼物（total_coin/1000），银瓜子免费礼物不计
+- 营收 = SC 金额(price_rmb) + 金礼物（total_coin/1000）+ 大航海（total_coin/1000），
+  银瓜子免费礼物不计；战报、分析页与弹窗共用这一口径
 """
 from __future__ import annotations
 
@@ -225,8 +226,8 @@ def summarize_file(path: Path) -> dict:
     dm_bars 始终按 60s 分桶，与「弹幕峰值」卡片口径一致。
     """
     header = {}
-    danmaku = users_n = sc_n = gift_n = 0
-    sc_amount = gift_amount = 0.0
+    danmaku = users_n = sc_n = gift_n = guard_n = 0
+    sc_amount = gift_amount = guard_amount = 0.0
     t0 = t1 = None
     user_set: set[str] = set()
     texts: Counter = Counter()
@@ -288,6 +289,15 @@ def summarize_file(path: Path) -> dict:
                 gift_amount += amount
                 ts = int(rec.get("ts", 0) or 0)
                 if ts and amount:
+                    m = ts - ts % 60
+                    rev_minutes[m] = rev_minutes.get(m, 0.0) + amount
+        elif typ == "guard":
+            guard_n += 1
+            amount = float(rec.get("total_coin", 0) or 0) / 1000
+            if amount > 0:
+                guard_amount += amount
+                ts = int(rec.get("ts", 0) or 0)
+                if ts:
                     m = ts - ts % 60
                     rev_minutes[m] = rev_minutes.get(m, 0.0) + amount
         elif typ == "popularity":
@@ -355,7 +365,9 @@ def summarize_file(path: Path) -> dict:
         "sc_amount": round(sc_amount, 2),
         "gift_count": gift_n,
         "gift_amount": round(gift_amount, 2),
-        "revenue": round(sc_amount + gift_amount, 2),
+        "guard_count": guard_n,
+        "guard_amount": round(guard_amount, 2),
+        "revenue": round(sc_amount + gift_amount + guard_amount, 2),
         "pop_series": pop_series,
         "pop_peak": max(pop_vals) if pop_vals else 0,
         "pop_avg": round(sum(pop_vals) / len(pop_vals)) if pop_vals else 0,
@@ -554,6 +566,9 @@ def _card_defs(s: dict):
          f"{s['sc_count']} / ¥{_fmt_n(s['sc_amount'])}", "gold"),
         ("gift", "金礼物营收",
          f"¥{_fmt_n(s['gift_amount'])}（{s['gift_count']}件）", "text"),
+        ("guard", "大航海营收",
+         f"¥{_fmt_n(s.get('guard_amount', 0))}"
+         f"（{s.get('guard_count', 0)}笔）", "text"),
         ("dm_peak", "弹幕峰值",
          f"{_fmt_n(s['dm_peak']['count'])} 条/分", "blue"),
         ("rate", "互动速率", f"{rate} 条/分", "text"),
@@ -643,7 +658,7 @@ def _sec_cards(img, d, s, th, pal, fonts, x, y, w):
 
 
 def _sec_revenue(img, d, s, th, pal, fonts, x, y, w):
-    """营收曲线区：按分钟汇总 SC 与金礼物金额；无营收时画空态。"""
+    """营收曲线区：按分钟汇总 SC / 金礼物 / 大航海金额；无营收时画空态。"""
     rev_h = 400 if th.orientation == "landscape" else 300
     _panel(d, img, x, y, w, rev_h, pal)
     f_h2 = fonts.get(20, bold=True)
@@ -651,7 +666,7 @@ def _sec_revenue(img, d, s, th, pal, fonts, x, y, w):
     d.text((x + 20, y + 16), title, font=f_h2, fill=pal.text)
     # 说明文字跟在标题右侧，可用宽度按面板剩余空间算。自定义字体或大字号下
     # 先逐号缩小，缩到最小还放不下就截断加省略号，不能压到面板右边框。
-    sub = "每分钟 · SC + 金礼物（金瓜子÷1000）"
+    sub = "每分钟 · SC + 金礼物 + 大航海（金瓜子÷1000）"
     sub_x = x + 20 + _text_w(d, title, f_h2) + 12
     sub_max = max(24, x + w - 20 - sub_x)
     f_sub, _ = _fit_font(d, sub, fonts, 13, sub_max, min_size=9)
@@ -665,7 +680,7 @@ def _sec_revenue(img, d, s, th, pal, fonts, x, y, w):
                         _curve_domain(s))
     else:
         _draw_empty(d, x + 24, y + 80, w - 48, rev_h - 120,
-                    "本场无 SC / 金礼物营收，暂无曲线数据", pal, fonts)
+                    "本场无 SC / 金礼物 / 大航海营收，暂无曲线数据", pal, fonts)
     return y + rev_h + 16
 
 
@@ -786,7 +801,7 @@ def render_png(s: dict, out_path: Path | None = None,
         ts = time.strftime("%Y-%m-%d %H:%M", time.localtime())
         note = th.footer_note.strip()
         foot = (f"{note}　|　生成于 {ts}" if note else
-                "直播数据舱 · 单场战报　|　营收口径：SC + 金礼物"
+                "直播数据舱 · 单场战报　|　营收口径：SC + 金礼物 + 大航海"
                 "（金瓜子÷1000），免费礼物不计　|　"
                 f"生成于 {ts}")
         d.text((MARGIN, y + 8), foot, font=fonts.get(13), fill=pal.text3)
@@ -1053,12 +1068,12 @@ def demo_summary() -> dict:
         [ts, max(0, int(v * 0.055 + 150 * math.sin(i / 3.1)))]
         for i, (ts, v) in enumerate(pop_series)
     ]
-    # 营收曲线跟随人气起伏，并按卡片总额 770.5 元归一化，预览口径一致
+    # 营收曲线跟随人气起伏，并按卡片总额 968.5 元归一化（SC 628 + 礼物 142.5 + 大航海 198）
     rev_profile = [
         max(0.0, 1 + 0.45 * math.sin(i / 7.0) + (1.6 if i % 17 == 9 else 0))
         for i in range(n)
     ]
-    rev_scale = 770.5 / max(1e-6, sum(rev_profile))
+    rev_scale = 968.5 / max(1e-6, sum(rev_profile))
     rev_series = [[ts, round(p * rev_scale, 2)]
                   for (ts, _), p in zip(pop_series, rev_profile)]
     return {
@@ -1078,7 +1093,9 @@ def demo_summary() -> dict:
         "sc_amount": 628.0,
         "gift_count": 96,
         "gift_amount": 142.5,
-        "revenue": 770.5,
+        "guard_count": 1,
+        "guard_amount": 198.0,
+        "revenue": 968.5,
         "pop_series": pop_series,
         "pop_peak": max(v for _, v in pop_series),
         "pop_avg": round(sum(v for _, v in pop_series) / n),

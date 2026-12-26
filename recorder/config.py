@@ -46,8 +46,8 @@ SETTINGS_FILE = CONFIG_DIR / "settings.json"
 TARGETS_FILE = CONFIG_DIR / "targets.json"
 ENV_FILE = ROOT_DIR / ".env"
 
-_BOOL_FIELDS = ("record_sc", "record_gifts", "filter_pure_emoticon",
-                "record_moderation",
+_BOOL_FIELDS = ("record_sc", "record_gifts", "record_guards",
+                "filter_pure_emoticon", "record_moderation",
                 "anonymize", "sanitize_text", "auto_start", "autostart",
                 "video_enabled", "llm_auto_analyze", "auto_report",
                 "auto_animated_report", "auto_animated_mp4",
@@ -72,7 +72,8 @@ _FONT_STR_FIELDS = ("ui_font",)
 
 # 房间级可覆盖项（Target 中同名字段为 None = 跟随全局默认）。
 # 单一配置链：设置页全局开关=新房间默认值，房间管理可逐间覆盖，不另设第二套配置。
-ROOM_BOOL_OVERRIDES = ("record_sc", "record_gifts", "record_moderation",
+ROOM_BOOL_OVERRIDES = ("record_sc", "record_gifts", "record_guards",
+                       "record_moderation",
                        "filter_pure_emoticon", "anonymize", "sanitize_text",
                        "llm_auto_analyze")
 ROOM_INT_OVERRIDES = ("video_qn",)
@@ -279,6 +280,7 @@ class Settings:
     # 录制开关
     record_sc: bool = True               # SC（醒目留言）事件，默认录
     record_gifts: bool = False           # 礼物事件（默认不录，信息密度低）
+    record_guards: bool = True           # 大航海（舰长/提督/总督），事件稀疏且计入总营收，默认录
     filter_pure_emoticon: bool = True    # 纯大表情弹幕不录（文字+表情保留）
     record_moderation: bool = True       # 房管拉黑/禁言弱标签回捞
     anonymize: bool = True               # uid 哈希 + 用户名掩码
@@ -427,6 +429,7 @@ class Target:
     # 房间级覆盖（None=跟随设置页全局默认）
     record_sc: bool | None = None
     record_gifts: bool | None = None
+    record_guards: bool | None = None
     record_moderation: bool | None = None
     filter_pure_emoticon: bool | None = None
     anonymize: bool | None = None

@@ -301,6 +301,7 @@ def build_ecg(jsonl_path: Path, meta: dict,
     - 弹幕密度 dm（连续折线/面积主轨迹）
     - SC 条数 sc + 金额合计 sc_amount（竖向金色尖峰，高度=金额）
     - 金礼物 gift 条数 + 营收 gift_amount（粒子点；银瓜子免费礼物不计）
+    - 大航海 guard 笔数 + 营收 guard_amount（与礼物分开统计，计入总营收）
     - 人气 pop（底层半透明面积；25s 采样，>1 才有效）
 
     桶数超过 max_points 时做**峰值保持下采样**（分组内弹幕/SC金额/礼物/人气取最大值，
@@ -313,13 +314,15 @@ def build_ecg(jsonl_path: Path, meta: dict,
         raise ValueError("场次 meta 缺少 start_ts")
 
     buckets: dict[int, dict] = {}
-    seen = {"danmaku": 0, "super_chat": 0, "gift": 0, "popularity": 0}
+    seen = {"danmaku": 0, "super_chat": 0, "gift": 0, "guard": 0,
+            "popularity": 0}
     last_ts = t0
 
     def bucket(b: int) -> dict:
         if b not in buckets:
             buckets[b] = {"dm": 0, "sc": 0, "sc_amount": 0.0,
-                          "gift": 0, "gift_amount": 0.0, "pop": 0}
+                          "gift": 0, "gift_amount": 0.0,
+                          "guard": 0, "guard_amount": 0.0, "pop": 0}
         return buckets[b]
 
     if jsonl_path.exists():
@@ -356,6 +359,14 @@ def build_ecg(jsonl_path: Path, meta: dict,
                     except (TypeError, ValueError):
                         pass
                     seen["gift"] += 1
+            elif typ == "guard":
+                d = bucket(b)
+                d["guard"] += 1
+                try:
+                    d["guard_amount"] += float(rec.get("total_coin") or 0) / 1000.0
+                except (TypeError, ValueError):
+                    pass
+                seen["guard"] += 1
             elif typ == "popularity":
                 try:
                     val = int(rec.get("popularity") or 0)
@@ -386,6 +397,8 @@ def build_ecg(jsonl_path: Path, meta: dict,
         "sc_amount_max": round(buckets[b]["sc_amount"], 1),
         "gift": buckets[b]["gift"],
         "gift_amount": round(buckets[b]["gift_amount"], 1),
+        "guard": buckets[b]["guard"],
+        "guard_amount": round(buckets[b]["guard_amount"], 1),
         "pop": buckets[b]["pop"],
         "span": 1,
     } for b in bkeys]
@@ -405,7 +418,7 @@ def build_ecg(jsonl_path: Path, meta: dict,
     if not jsonl_path.exists():
         note = "本场没有弹幕记录文件，无情绪波形可画（视频本身不受影响）"
     elif not any(seen.values()):
-        note = "本场时间窗内没有弹幕 / SC / 礼物 / 人气数据"
+        note = "本场时间窗内没有弹幕 / SC / 礼物 / 大航海 / 人气数据"
 
     return {
         "base": meta.get("base"),
@@ -424,6 +437,8 @@ def build_ecg(jsonl_path: Path, meta: dict,
             "sc_amount": round(sum(p["sc_amount"] for p in series), 1),
             "gift": seen["gift"],
             "gift_amount": round(sum(p["gift_amount"] for p in series), 1),
+            "guard": seen["guard"],
+            "guard_amount": round(sum(p["guard_amount"] for p in series), 1),
             "dm_peak": dm_peak,
             "pop_peak": pop_peak,
         },
@@ -447,6 +462,8 @@ def _downsample_ecg(series: list[dict], max_points: int,
             "sc_amount_max": round(max(c["sc_amount_max"] for c in chunk), 1),
             "gift": sum(c["gift"] for c in chunk),
             "gift_amount": round(sum(c["gift_amount"] for c in chunk), 1),
+            "guard": sum(c["guard"] for c in chunk),
+            "guard_amount": round(sum(c["guard_amount"] for c in chunk), 1),
             "pop": max(c["pop"] for c in chunk),
             "span": len(chunk),
         })

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>直播数据舱 · B站直播全数据录制与分析</title>
 <!-- 静态资源带 ?v=N 防缓存版本号：改动对应文件后把 N 加一，浏览器才会加载新版本 -->
-<link rel="stylesheet" href="/styles.css?v=108">
+<link rel="stylesheet" href="/styles.css?v=109">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23fb7299'/%3E%3Cstop offset='1' stop-color='%236fa8c4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='48' height='48' rx='12' fill='url(%23g)'/%3E%3Cg fill='%23fff'%3E%3Ccircle cx='14.1' cy='24' r='3.7'/%3E%3Crect x='21.1' y='17.9' width='4' height='12.2' rx='2' fill-opacity='.9'/%3E%3Crect x='27.5' y='12.8' width='4' height='22.4' rx='2'/%3E%3Crect x='33.9' y='20.5' width='4' height='7' rx='2' fill-opacity='.72'/%3E%3C/g%3E%3C/svg%3E">
 <script>
 /* 主题尽早生效，避免日间模式下先闪一屏深色 */
@@ -170,6 +170,7 @@
           <label class="chip-check"><input type="checkbox" value="danmaku" checked> 弹幕</label>
           <label class="chip-check"><input type="checkbox" value="super_chat" checked> SC</label>
           <label class="chip-check"><input type="checkbox" value="gift" checked> 礼物</label>
+          <label class="chip-check"><input type="checkbox" value="guard" checked> 大航海</label>
           <label class="chip-check"><input type="checkbox" value="moderation" checked> 房管处置</label>
         </span>
         <span class="toolbar-hint" id="streamFilterHint">当前筛选对全部房间一起生效</span>
@@ -424,7 +425,7 @@
               <ul class="guide-points">
                 <li><b>不填也能正常录制：</b>弹幕、SC、进场消息、人气等属于直播间的公开广播，游客身份就能接收，和你不登录 B 站也能看直播弹幕一样；</li>
                 <li><b>填写后连接更稳：</b>带登录态时边缘 WS 节点更少被风控秒断，长时间挂机更可靠；</li>
-                <li><b>战报数据更全：</b>金礼物、大航海等需要登录态的营收明细才拿得到，否则战报营收可能偏少；</li>
+                <li><b>战报数据更全：</b>金礼物等需要登录态的营收明细才拿得到，否则战报营收可能偏少；</li>
                 <li><b>解锁关注导入：</b>「房间管理 → 从 B 站关注导入」可读取关注列表、查看哪些主播正在开播并一键加入录制（该接口游客无权访问）。</li>
               </ul>
               <div class="guide-head">如何获取 SESSDATA · 方式一：扫码（推荐，10 秒）</div>
@@ -497,8 +498,11 @@
               <div class="hint">付费醒目留言默认录制；关闭后所有「跟随全局」的房间不再记录 SC（高能 SC 统计也会缺数据）</div></div>
               <input type="checkbox" id="swSc" checked></div>
             <div class="switch-row"><div><div class="sw-title">录制礼物事件</div>
-              <div class="hint">关闭则战报无礼物营收；开启后记录礼物名/数量与金瓜子价值</div></div>
+              <div class="hint">关闭则战报无金礼物营收；开启后记录礼物名/数量与金瓜子价值</div></div>
               <input type="checkbox" id="swGifts"></div>
+            <div class="switch-row"><div><div class="sw-title">录制大航海（舰长 / 提督 / 总督）</div>
+              <div class="hint">与礼物分开记录；默认开启，关闭后总营收不含大航海</div></div>
+              <input type="checkbox" id="swGuards" checked></div>
             <div class="switch-row"><div><div class="sw-title">过滤纯表情弹幕</div>
               <div class="hint">剥除 [表情] 后没有文字的弹幕不保存，文字+表情保留</div></div>
               <input type="checkbox" id="swEmoticon" checked></div>
@@ -1227,7 +1231,7 @@
       <img id="reportImg" alt="生成的战报 PNG 预览">
     </div>
     <div class="modal-foot">
-      <span class="hint" style="margin:0">营收=SC+金礼物；人气值为 B 站加权指标</span>
+      <span class="hint" style="margin:0">营收=SC+金礼物+大航海；人气值为 B 站加权指标</span>
       <a class="btn" id="reportOpenTab" target="_blank" rel="noopener" hidden>新标签页打开</a>
       <a class="btn btn-primary" id="reportDownload" download hidden>下载 PNG</a>
       <button class="btn btn-primary" id="reportGen" style="margin-left:auto" type="button">生成 PNG 一页战报</button>
@@ -1430,6 +1434,6 @@
 <div class="toast-wrap" id="toastWrap"></div>
 <!-- 脚本同样带 ?v=N 防缓存，改对应 js 后把 N 加一 -->
 <script src="/onboarding.js?v=17"></script>
-<script src="/pulse-strip.js?v=10"></script>
-<script src="/app.js?v=141"></script>
+<script src="/pulse-strip.js?v=11"></script>
+<script src="/app.js?v=142"></script>
 <script src="/animated-report-settings.js?v=16"></script>

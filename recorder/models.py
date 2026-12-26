@@ -51,6 +51,7 @@ class RoomRuntime:
     # 房间级配置覆盖（None=跟随全局默认；与 config.Target 同名，ov_ 前缀避免与运行态混淆）
     ov_record_sc: bool | None = None
     ov_record_gifts: bool | None = None
+    ov_record_guards: bool | None = None
     ov_record_moderation: bool | None = None
     ov_filter_pure_emoticon: bool | None = None
     ov_anonymize: bool | None = None
@@ -67,7 +68,7 @@ class RoomRuntime:
     video_error: str = ""
 
     counters: dict = field(default_factory=lambda: {
-        "danmaku": 0, "super_chat": 0, "gift": 0,
+        "danmaku": 0, "super_chat": 0, "gift": 0, "guard": 0,
         "emoticon_skipped": 0, "moderation": 0,
     })
     _rate_window: deque = field(default_factory=lambda: deque())
@@ -83,7 +84,8 @@ class RoomRuntime:
         dq = self._ecg_buckets
         if dq and dq[-1]["t"] == t:
             return dq[-1]
-        b = {"t": t, "dm": 0, "sc": 0, "gift": 0, "pop": 0, "aud": 0}
+        b = {"t": t, "dm": 0, "sc": 0, "gift": 0, "guard": 0,
+             "pop": 0, "aud": 0}
         dq.append(b)
         return b
 
@@ -94,10 +96,11 @@ class RoomRuntime:
         """
         self.counters[kind] = self.counters.get(kind, 0) + n
         self.last_event_at = time.time()
-        if kind in ("danmaku", "super_chat", "gift"):
+        if kind in ("danmaku", "super_chat", "gift", "guard"):
             self._rate_window.append(self.last_event_at)
             self._trim_rate()
-            key = {"danmaku": "dm", "super_chat": "sc", "gift": "gift"}[kind]
+            key = {"danmaku": "dm", "super_chat": "sc",
+                   "gift": "gift", "guard": "guard"}[kind]
             self._ecg_bucket()[key] += n
 
     def _trim_rate(self) -> None:
@@ -246,6 +249,7 @@ class RoomRuntime:
             "overrides": {
                 "record_sc": self.ov_record_sc,
                 "record_gifts": self.ov_record_gifts,
+                "record_guards": self.ov_record_guards,
                 "record_moderation": self.ov_record_moderation,
                 "filter_pure_emoticon": self.ov_filter_pure_emoticon,
                 "anonymize": self.ov_anonymize,

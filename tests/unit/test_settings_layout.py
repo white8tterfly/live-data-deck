@@ -13,7 +13,7 @@ TABS = ["base", "record", "video", "ds", "ai", "theme", "animated", "about"]
 FIELD_PANELS = {
     "base": {"setSess", "setDataDir", "setLogDir", "swAutostart", "setUiFontFile"},
     "record": {
-        "setSalt", "swSc", "swGifts", "swEmoticon", "setTitleKeywords",
+        "setSalt", "swSc", "swGifts", "swGuards", "swEmoticon", "setTitleKeywords",
         "swModeration", "swAnon", "swSanitize", "swAutoStart", "setPoll", "setIdle",
     },
     "video": {

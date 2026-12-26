@@ -1215,6 +1215,8 @@ input[type="checkbox"]:checked::after { transform: translateX(16px); background:
 .dm-price { color: var(--sc); font-weight: 700; font-size: 12px; flex-shrink: 0; }
 .dm-row.gift { border-left-color: var(--primary); }
 .dm-row.gift .dm-text { color: var(--code-pink); }
+.dm-row.guard { border-left-color: var(--sc); background: rgba(223, 178, 104, .08); }
+.dm-row.guard .dm-text { color: var(--dm-sc); font-weight: 600; }
 .dm-row.moderation { border-left-color: var(--warn); background: rgba(207, 170, 106, .06); }
 .dm-row.moderation .dm-text { color: var(--dm-mod); font-size: 12.5px; }
 

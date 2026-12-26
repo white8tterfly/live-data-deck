@@ -27,6 +27,7 @@ import websockets
 
 from . import filters as F
 from . import gift_pb
+from . import guard as guard_mod
 from . import protocol as P
 from . import storage
 from .config import Settings
@@ -54,6 +55,7 @@ def _effective_opts(rt: RoomRuntime, settings: Settings) -> dict:
     return {
         "record_sc": eff("ov_record_sc", "record_sc"),
         "record_gifts": eff("ov_record_gifts", "record_gifts"),
+        "record_guards": eff("ov_record_guards", "record_guards"),
         "record_moderation": eff("ov_record_moderation", "record_moderation"),
         "filter_pure_emoticon": eff("ov_filter_pure_emoticon",
                                     "filter_pure_emoticon"),
@@ -673,6 +675,37 @@ def _handle_message(op: int, payload: bytes, session: LiveRoomSession,
             bus.emit("danmaku", {
                 "kind": "gift", "room_id": rt.room_id, "vup": rt.vup,
                 "text": f"赠送 {rec['gift_name']} x{rec['num']}",
+                "ts": rec["ts"],
+            })
+
+    elif cmd == "GUARD_BUY":
+        if not opts.get("record_guards", True):
+            return
+        guard = guard_mod.decode_guard_data(msg.get("data") or {})
+        if not guard:
+            return
+        uid = guard["uid"]
+        rec = {
+            "_type": "guard",
+            "uid_anon": (F.anon_id(uid, salt) if uid and opts["anonymize"]
+                         else (str(uid) if uid else "")),
+            "uname_anon": (F.anon_name(guard["uname"])
+                           if opts["anonymize"] else guard["uname"]),
+            "guard_level": guard["guard_level"],
+            "guard_name": guard["guard_name"],
+            "num": guard["num"],
+            "price": guard["price"],
+            "total_coin": guard["total_coin"],
+            "ts": int(time.time()),
+        }
+        out_file = storage.ensure_out_file(session, rt, records_dir)
+        if out_file:
+            storage.append_record(out_file, rec, rt, "guard")
+            bus.emit("danmaku", {
+                "kind": "guard", "room_id": rt.room_id, "vup": rt.vup,
+                "text": f"开通 {rec['guard_name']} x{rec['num']}",
+                "uname": rec["uname_anon"],
+                "price": round(rec["total_coin"] / 1000, 2),
                 "ts": rec["ts"],
             })
 

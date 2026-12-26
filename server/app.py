@@ -566,6 +566,7 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
              "overrides": {
                  "record_sc": t.record_sc,
                  "record_gifts": t.record_gifts,
+                 "record_guards": t.record_guards,
                  "record_moderation": t.record_moderation,
                  "filter_pure_emoticon": t.filter_pure_emoticon,
                  "anonymize": t.anonymize,

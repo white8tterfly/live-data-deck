@@ -71,8 +71,8 @@ def analyze_files(paths: list[Path]) -> dict:
     第二遍只重扫高能分钟，按内容去重取高频弹幕与 SC。全程只读，不改任何文件。
     """
     files_stat = []
-    total_dm = total_sc = total_gift = total_mod = 0
-    sc_amount = gift_amount = 0.0
+    total_dm = total_sc = total_gift = total_guard = total_mod = 0
+    sc_amount = gift_amount = guard_amount = 0.0
     t_min, t_max = None, None
 
     users: dict[str, dict] = {}          # uid -> 聚合
@@ -87,7 +87,7 @@ def analyze_files(paths: list[Path]) -> dict:
     minute_users: dict[int, set] = defaultdict(set)
 
     for p in paths:
-        f_dm = f_sc = f_gift = f_mod = 0
+        f_dm = f_sc = f_gift = f_guard = f_mod = 0
         f_users: set[str] = set()
         f_t0 = f_t1 = None
         for rec in _iter_records(p):
@@ -149,6 +149,10 @@ def analyze_files(paths: list[Path]) -> dict:
                 total_gift += 1
                 if str(rec.get("coin_type", "")).lower() == "gold":
                     gift_amount += float(rec.get("total_coin", 0) or 0) / 1000
+            elif typ == "guard":
+                f_guard += 1
+                total_guard += 1
+                guard_amount += float(rec.get("total_coin", 0) or 0) / 1000
             elif typ == "moderation_event":
                 f_mod += 1
                 total_mod += 1
@@ -156,7 +160,7 @@ def analyze_files(paths: list[Path]) -> dict:
             "vup": p.parent.name,
             "name": p.name,
             "danmaku": f_dm, "super_chat": f_sc, "gift": f_gift,
-            "moderation": f_mod, "users": len(f_users),
+            "guard": f_guard, "moderation": f_mod, "users": len(f_users),
             "start": f_t0, "end": f_t1,
         })
 
@@ -251,7 +255,9 @@ def analyze_files(paths: list[Path]) -> dict:
             "sc_amount": round(sc_amount, 2),
             "gift": total_gift,
             "gift_amount": round(gift_amount, 2),
-            "revenue": round(sc_amount + gift_amount, 2),
+            "guard": total_guard,
+            "guard_amount": round(guard_amount, 2),
+            "revenue": round(sc_amount + gift_amount + guard_amount, 2),
             "moderation": total_mod,
             "start": t_min, "end": t_max, "span_sec": span_sec,
             "peak_per_min": max(minutes.values()) if minutes else 0,

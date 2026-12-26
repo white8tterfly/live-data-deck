@@ -63,10 +63,10 @@ SECTION_KEYS = ("summary", "cards", "aud", "revenue", "dm", "ranklists")
 # 底部榜单列（独立显隐；全关时 ranklists 区块自动不渲染）
 RANK_KEYS = ("top_texts", "top_sc", "top_medals")
 
-# 指标宫格的 11 张卡片（独立显隐；标签/取值仍由 report.py 定义）
+# 指标宫格的 12 张卡片（独立显隐；标签/取值仍由 report.py 定义）
 CARD_KEYS = (
     "aud_peak", "danmaku", "users", "pop_peak", "pop_avg", "revenue",
-    "sc", "gift", "dm_peak", "rate", "watched",
+    "sc", "gift", "guard", "dm_peak", "rate", "watched",
 )
 
 # 前端展示用中文元数据（与 report.py 渲染内容保持一致）
@@ -92,6 +92,7 @@ CARD_META = (
     ("revenue", "总营收"),
     ("sc", "SC 条数 / 金额"),
     ("gift", "金礼物营收"),
+    ("guard", "大航海营收"),
     ("dm_peak", "弹幕峰值"),
     ("rate", "互动速率"),
     ("watched", "累计看过"),
@@ -181,7 +182,7 @@ class ReportTheme:
     show_top_sc: bool = True
     show_top_medals: bool = True
 
-    # 11 张指标卡显隐
+    # 12 张指标卡显隐
     card_aud_peak: bool = True
     card_danmaku: bool = True
     card_users: bool = True
@@ -190,6 +191,7 @@ class ReportTheme:
     card_revenue: bool = True
     card_sc: bool = True
     card_gift: bool = True
+    card_guard: bool = True
     card_dm_peak: bool = True
     card_rate: bool = True
     card_watched: bool = True

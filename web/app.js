@@ -1206,6 +1206,8 @@ const ROOM_BOOL_GROUPS = [
       sub: '关闭后本房间的 SC 不入弹幕记录' },
     { key: 'record_gifts', label: '录制礼物事件',
       sub: '礼物信息密度低，全局默认关' },
+    { key: 'record_guards', label: '录制大航海（舰长 / 提督 / 总督）',
+      sub: '与礼物分开记录；关闭后总营收不含大航海' },
     { key: 'record_moderation', label: '房管处置存档',
       sub: '房管拉黑/禁言某人时，自动保存该用户近 30 分钟发过的弹幕' },
   ] },
@@ -1779,7 +1781,7 @@ $('#btnStopAll').addEventListener('click', async () => {
 /* 事件类型筛选：具体房间独立记忆；「全部房间」视图下的修改一次性同步到
    所有房间（key '' 同时作为未配置房间的全局兜底）；
    未配置过的房间默认四类全选，显式存空数组则表示该房间全部隐藏 */
-const STREAM_KINDS = ['danmaku', 'super_chat', 'gift', 'moderation'];
+const STREAM_KINDS = ['danmaku', 'super_chat', 'gift', 'guard', 'moderation'];
 let streamProfiles = {};
 function loadStreamProfiles() {
   try { streamProfiles = JSON.parse(localStorage.getItem('ldd-stream-kinds') || '{}') || {}; }
@@ -2003,7 +2005,8 @@ function streamRow(d) {
     </div>`;
   }
   const user = d.uname ? `<span class="dm-user">${fmt.esc(d.uname)}</span>` : '';
-  const price = d.kind === 'super_chat' ? `<span class="dm-price">¥${d.price}</span>` : '';
+  const price = (d.kind === 'super_chat' || d.kind === 'guard')
+    ? `<span class="dm-price">¥${d.price}</span>` : '';
   return `<div class="dm-row ${d.kind}">
     <span class="dm-time">${fmt.hms(d.ts)}</span>
     <span class="dm-room">${fmt.esc(d.vup)}</span>
@@ -2610,7 +2613,7 @@ function ecgBlock() {
   const e = hlCur.ecg;
   if (!e) return '';
   const t = e.totals || {};
-  const MISS = { danmaku: '弹幕', super_chat: 'SC', gift: '金礼物', popularity: '人气' };
+  const MISS = { danmaku: '弹幕', super_chat: 'SC', gift: '金礼物', guard: '大航海', popularity: '人气' };
   const missing = (e.missing || []).map((k) => MISS[k] || k);
   const n = (e.series || []).length;
   let meta;
@@ -2619,10 +2622,11 @@ function ecgBlock() {
   } else if (e.downsampled) {
     meta = `全场次 ${e.raw_points} 个 ${e.bucket_sec}s 桶 → 峰值保持下采样为 ${n} 点（每组 ${e.group_sec}s）`
       + ` · 弹幕峰值 ${fmt.n(t.dm_peak)}/分 · SC ${fmt.n(t.super_chat)} 条 ¥${fmt.n(t.sc_amount)}`
-      + ` · 金礼物 ${fmt.n(t.gift)} 件`;
+      + ` · 金礼物 ${fmt.n(t.gift)} 件 · 大航海 ${fmt.n(t.guard || 0)} 笔`;
   } else {
     meta = `${n} 个 ${e.bucket_sec}s 桶 · 弹幕峰值 ${fmt.n(t.dm_peak)}/分`
-      + ` · SC ${fmt.n(t.super_chat)} 条 ¥${fmt.n(t.sc_amount)} · 金礼物 ${fmt.n(t.gift)} 件`;
+      + ` · SC ${fmt.n(t.super_chat)} 条 ¥${fmt.n(t.sc_amount)} · 金礼物 ${fmt.n(t.gift)} 件`
+      + ` · 大航海 ${fmt.n(t.guard || 0)} 笔`;
   }
   return `<div class="panel-title" style="font-size:14px;margin:14px 0 6px">本场心电图</div>
     <div id="hlEcg"></div>
@@ -3397,6 +3401,7 @@ function fillSettings() {
   loadAnimatedVideoStatus();
   $('#swSc').checked = s.record_sc !== false;
   $('#swGifts').checked = !!s.record_gifts;
+  $('#swGuards').checked = s.record_guards !== false;
   $('#swEmoticon').checked = s.filter_pure_emoticon !== false;
   $('#setTitleKeywords').value = s.title_include_keywords || '';
   $('#swModeration').checked = s.record_moderation !== false;
@@ -3537,7 +3542,7 @@ const SETTINGS_FIELDS = ['#setSess', '#setSalt', '#setUiFontFile', '#setDataDir'
   '#swAutoReport', '#setReportDir', '#setReportHook',
   '#swAutoAnimatedReport', '#swAutoAnimatedMp4', '#setAnimatedReportDir',
   '#setAnimatedReportHook', '#setAnimatedMp4Hook',
-  '#swSc', '#swGifts', '#swEmoticon', '#setTitleKeywords', '#swModeration', '#swAnon', '#swSanitize', '#swAutoStart',
+  '#swSc', '#swGifts', '#swGuards', '#swEmoticon', '#setTitleKeywords', '#swModeration', '#swAnon', '#swSanitize', '#swAutoStart',
   '#swAutostart', '#setPoll', '#setIdle', '#setUpdateSource', '#auto-update-idle',
   '#swVideoEnabled', '#setVideoQn', '#setVideoMinFree', '#setVideoDir',
   '#swClipAutoClean', '#setClipDirClean',
@@ -3580,6 +3585,7 @@ function collectSettingsPatch() {
     animated_mp4_hook_cmd: $('#setAnimatedMp4Hook').value.trim(),
     record_sc: $('#swSc').checked,
     record_gifts: $('#swGifts').checked,
+    record_guards: $('#swGuards').checked,
     filter_pure_emoticon: $('#swEmoticon').checked,
     title_include_keywords: $('#setTitleKeywords').value.trim(),
     record_moderation: $('#swModeration').checked,
@@ -5609,8 +5615,9 @@ function renderReport(d) {
       ${card(fmt.n(t.users), '发言观众')}
       ${card(fmt.n(t.super_chat), 'SC 条数')}
       ${card('¥' + fmt.n(t.sc_amount), 'SC 总金额', 'gold')}
-      ${card('¥' + fmt.n(t.revenue ?? t.sc_amount), '总营收(SC+金礼物)', 'gold')}
-      ${card(fmt.n(t.gift), '礼物事件')}
+      ${card('¥' + fmt.n(t.gift_amount ?? 0) + `（${fmt.n(t.gift ?? 0)} 件）`, '金礼物营收', 'gold')}
+      ${card('¥' + fmt.n(t.guard_amount ?? 0) + `（${fmt.n(t.guard ?? 0)} 笔）`, '大航海营收', 'gold')}
+      ${card('¥' + fmt.n(t.revenue ?? t.sc_amount), '总营收（全部）', 'gold')}
       ${card(fmt.n(t.peak_per_min), '峰值 条/分')}
       ${card(t.avg_per_min, '平均 条/分')}
       ${card(spanTxt, '时间跨度')}
@@ -5918,6 +5925,7 @@ async function openReport(kind, path) {
         ${row('总营收', '¥' + fmt.n(s.revenue), 'ok')}
         ${row('SC', s.sc_count + ' / ¥' + fmt.n(s.sc_amount))}
         ${row('金礼物', '¥' + fmt.n(s.gift_amount))}
+        ${row('大航海', '¥' + fmt.n(s.guard_amount ?? 0) + ' / ' + fmt.n(s.guard_count ?? 0) + ' 笔')}
         ${row('弹幕峰值', fmt.n(s.dm_peak.count) + ' 条/分')}
       </div>
       ${s.has_pop ? `<div class="hint" style="margin:0">人气采样共 ${fmt.n(s.pop_points)} 个点（25 秒粒度），战报仅保留峰值 / 平均人气指标卡。</div>`

@@ -495,6 +495,7 @@
       ? '<div>SC ' + p.sc + ' 条 · ¥' + _n(p.sc_amount) + '</div>'
       : '<div class="ecg-tip-off">本时段无 SC</div>';
     if (p.gift) html += '<div>金礼物 ' + p.gift + ' 件 · ¥' + _n(p.gift_amount) + '</div>';
+    if (p.guard) html += '<div>大航海 ' + p.guard + ' 笔 · ¥' + _n(p.guard_amount) + '</div>';
     html += p.pop ? '<div>人气 ' + _n(p.pop) + '</div>'
       : '<div class="ecg-tip-off">无人气采样</div>';
     this.tip.innerHTML = html;
@@ -510,6 +511,7 @@
     if (!t) { this.sr.textContent = ''; return; }
     this.sr.textContent = '本场弹幕峰值 ' + t.dm_peak + ' 条/分，SC ' + t.super_chat
       + ' 条合计 ¥' + _n(t.sc_amount) + '，金礼物 ' + t.gift + ' 件'
+      + '，大航海 ' + (t.guard || 0) + ' 笔'
       + (t.pop_peak ? '，人气峰值 ' + _n(t.pop_peak) : '');
   };
 

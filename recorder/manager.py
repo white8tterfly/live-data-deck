@@ -129,6 +129,7 @@ class RecorderManager:
         """把 Target 的房间级覆盖项同步到运行时（None=跟随全局）。"""
         rt.ov_record_sc = t.record_sc
         rt.ov_record_gifts = t.record_gifts
+        rt.ov_record_guards = t.record_guards
         rt.ov_record_moderation = t.record_moderation
         rt.ov_filter_pure_emoticon = t.filter_pure_emoticon
         rt.ov_anonymize = t.anonymize
@@ -681,7 +682,7 @@ class RecorderManager:
                  if t.room_id in self.runtimes else
                  self._make_rt(t).snapshot()
                  for t in self.target_store.targets]
-        totals = {"danmaku": 0, "super_chat": 0, "gift": 0,
+        totals = {"danmaku": 0, "super_chat": 0, "gift": 0, "guard": 0,
                   "emoticon_skipped": 0, "moderation": 0}
         running = connected = live = 0
         video_active = video_armed = 0

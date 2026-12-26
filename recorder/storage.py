@@ -172,7 +172,7 @@ def read_records_range(path: Path, start_ts: float, end_ts: float,
             if not isinstance(rec, dict):
                 continue
             kind = rec.get("_type")
-            if kind not in ("danmaku", "super_chat", "gift"):
+            if kind not in ("danmaku", "super_chat", "gift", "guard"):
                 continue
             try:
                 ts = int(rec.get("ts") or 0)
@@ -183,6 +183,8 @@ def read_records_range(path: Path, start_ts: float, end_ts: float,
             text = str(rec.get("text") or "").strip()
             if kind == "gift":
                 text = f"赠送 {rec.get('gift_name') or '礼物'} ×{rec.get('num') or 1}"
+            elif kind == "guard":
+                text = f"开通 {rec.get('guard_name') or '大航海'} ×{rec.get('num') or 1}"
             if not text:
                 continue
             item = {"ts": ts, "type": kind, "text": text[:120],
