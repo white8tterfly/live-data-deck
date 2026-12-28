@@ -370,3 +370,110 @@ def test_test_llm_runtime_error_ok_false(client, monkeypatch):
         "base_url": "https://api.example.com/v1", "api_key": "k", "model": "demo-model"})
     assert r.status_code == 200
     assert r.json()["ok"] is False
+
+
+# 邮件通知
+
+
+MAIL_PATCH = {
+    "mail_enabled": True,
+    "mail_smtp_host": "smtp.example.com",
+    "mail_smtp_port": 465,
+    "mail_security": "ssl",
+    "mail_username": "sender@example.com",
+    "mail_password": "AUTH-SECRET-1",
+    "mail_from": "",
+    "mail_to": "admin@example.com",
+}
+
+
+def test_mail_settings_persist_and_hide_password(client, manager):
+    """邮件配置保存并回显脱敏结果；授权码落盘加密，重新加载仍可用。"""
+    r = client.put("/api/settings", json=MAIL_PATCH)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["mail_enabled"] is True
+    assert body["mail_smtp_host"] == "smtp.example.com"
+    assert body["mail_password_set"] is True
+    assert "mail_password" not in body
+    assert "AUTH-SECRET-1" not in r.text
+
+    from recorder.config import SETTINGS_FILE, SettingsStore
+    raw = SETTINGS_FILE.read_text(encoding="utf-8")
+    assert "AUTH-SECRET-1" not in raw
+    reloaded = SettingsStore().settings
+    assert reloaded.mail_password == "AUTH-SECRET-1"
+    assert reloaded.mail_to == "admin@example.com"
+
+
+def test_mail_password_whitespace_keeps_saved(client, manager):
+    """纯空格 mail_password 视为不修改，已保存授权码不被清空。"""
+    client.put("/api/settings", json=MAIL_PATCH)
+    r = client.put("/api/settings", json={"mail_password": "   "})
+    assert r.status_code == 200
+    assert manager.settings.mail_password == "AUTH-SECRET-1"
+    assert r.json()["mail_password_set"] is True
+
+
+def test_mail_settings_validation_400(client):
+    """非法端口、加密方式、收件人以及启用时缺项均返回 400。"""
+    assert client.put("/api/settings",
+                      json={"mail_smtp_port": 0}).status_code == 400
+    assert client.put("/api/settings",
+                      json={"mail_security": "tls"}).status_code == 400
+    assert client.put("/api/settings",
+                      json={"mail_to": "bad-addr"}).status_code == 400
+    assert client.put("/api/settings",
+                      json={"mail_enabled": True,
+                            "mail_smtp_host": "",
+                            "mail_to": "admin@example.com"}).status_code == 400
+
+
+def test_test_mail_endpoint_uses_form_overrides(client, manager, monkeypatch):
+    """测试发送接口合并表单值，授权码留空回退已保存值。"""
+    from recorder import notify as notify_mod
+
+    client.put("/api/settings", json=MAIL_PATCH)
+    captured = {}
+
+    def fake_send(settings, subject, body, **kw):
+        captured["host"] = settings.mail_smtp_host
+        captured["to"] = settings.mail_to
+        captured["pwd"] = settings.mail_password
+        captured["subject"] = subject
+        return {"ok": True, "message": "已发送到 1 个收件人"}
+
+    monkeypatch.setattr(notify_mod, "send_mail", fake_send)
+    r = client.post("/api/settings/test-mail", json={
+        "smtp_host": "smtp.other.com",
+        "mail_to": "ops@example.com",
+        "password": "",
+    })
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+    assert captured["host"] == "smtp.other.com"
+    assert captured["to"] == "ops@example.com"
+    assert captured["pwd"] == "AUTH-SECRET-1"
+    assert "AUTH-SECRET-1" not in r.text
+
+
+def test_test_mail_endpoint_config_error_and_send_error(client, monkeypatch):
+    """缺配置返回 400；SMTP 发送失败返回 200 且 ok=false。"""
+    from recorder import notify as notify_mod
+
+    r = client.post("/api/settings/test-mail", json={"mail_to": "a@b.com"})
+    assert r.status_code == 400
+
+    def fail(settings, subject, body, **kw):
+        raise notify_mod.MailSendError("邮件发送失败：连接超时")
+
+    monkeypatch.setattr(notify_mod, "send_mail", fail)
+    r2 = client.post("/api/settings/test-mail", json={
+        "smtp_host": "smtp.example.com",
+        "username": "u@example.com",
+        "password": "p",
+        "mail_to": "a@b.com",
+    })
+    assert r2.status_code == 200
+    assert r2.json()["ok"] is False
+    assert "连接超时" in r2.json()["message"]

@@ -41,6 +41,7 @@ from recorder import dedup as dedup_mod
 from recorder import highlights as highlights_mod
 from recorder import llm_analyze as llm_mod
 from recorder import media as media_mod
+from recorder import notify as notify_mod
 from recorder import onboarding_demo as onboarding_mod
 from recorder import report as report_mod
 from recorder import storage as storage_mod
@@ -58,9 +59,9 @@ from recorder.theme import (CARD_META, CARD_COLS_CHOICES, COLOR_META,
 from recorder import following as following_mod
 from recorder import fonts as fonts_mod
 from server.schemas import (AnalysisIn, CaredUserIn, CookieTestIn, DedupBatchIn,
-                            DedupIn, EcgSeekIn, LlmTestIn, ReportIn, TargetIn,
-                            TargetPatch, TargetsBulkIn, VideoAiIn, VideoCutIn,
-                            VideoSessionIn)
+                            DedupIn, EcgSeekIn, LlmTestIn, MailTestIn, ReportIn,
+                            TargetIn, TargetPatch, TargetsBulkIn, VideoAiIn,
+                            VideoCutIn, VideoSessionIn)
 
 PREVIEW_BYTES = 256 * 1024   # 大文件只从尾部读 256KB
 PREVIEW_MAX_LINES = 500
@@ -447,6 +448,37 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
         except llm_mod.LLMConfigError as e:
             raise HTTPException(status_code=400, detail=str(e))
         except llm_mod.LLMRuntimeError as e:
+            return {"ok": False, "message": str(e)}
+
+    @app.post("/api/settings/test-mail")
+    async def test_mail(body: MailTestIn):
+        """按当前表单值（缺省或授权码留空回退已保存配置）试发一封测试邮件。"""
+        from dataclasses import replace
+
+        patch: dict = {}
+        if body.smtp_host is not None:
+            patch["mail_smtp_host"] = body.smtp_host
+        if body.smtp_port is not None:
+            patch["mail_smtp_port"] = body.smtp_port
+        if body.security is not None:
+            patch["mail_security"] = body.security
+        if body.username is not None:
+            patch["mail_username"] = body.username
+        if body.password is not None and body.password.strip():
+            patch["mail_password"] = body.password.strip()
+        if body.mail_from is not None:
+            patch["mail_from"] = body.mail_from
+        if body.mail_to is not None:
+            patch["mail_to"] = body.mail_to
+        trial = replace(mgr().settings, **patch)
+        try:
+            return await asyncio.to_thread(
+                notify_mod.send_mail, trial,
+                "Live Data Deck 测试邮件",
+                "这是一封来自 Live Data Deck 的测试邮件，收到说明 SMTP 配置可用。")
+        except notify_mod.MailConfigError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except notify_mod.MailSendError as e:
             return {"ok": False, "message": str(e)}
 
     # 在线更新

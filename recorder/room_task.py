@@ -89,7 +89,8 @@ async def record_room(rt: RoomRuntime, settings: Settings,
                       video_enabled: Callable[[], bool] | None = None,
                       title_keywords: Callable[[], str] | None = None,
                       on_live_end: Callable[[RoomRuntime, str], None] | None = None,
-                      settings_provider: Callable[[], Settings] | None = None
+                      settings_provider: Callable[[], Settings] | None = None,
+                      on_auth_invalid: Callable[[str], None] | None = None
                       ) -> None:
     """录制一个房间，直到被 manager 取消。
 
@@ -101,6 +102,7 @@ async def record_room(rt: RoomRuntime, settings: Settings,
     场次不连 WS、不落盘，命中后才开始录制。不传则回退快照语义。
     on_live_end 在主播正常下播、当天录制文件收尾后调用（房间, 文件名），
     由管理器决定是否生成自动战报；手动停止与服务退出不触发。
+    on_auth_invalid 在登录身份失效并降级游客时调用一次，由管理器发邮件提醒。
     """
     sessdata = settings.effective_sessdata()
     salt = settings.effective_salt()
@@ -137,6 +139,32 @@ async def record_room(rt: RoomRuntime, settings: Settings,
                 f"status={rt.live_status} title={session.title[:30]!r}"
                 + ("" if sessdata else "（游客模式，稳定性可能较差）"),
                 rt.room_id)
+
+        def _maybe_degrade(reason: str) -> bool:
+            """登录身份疑似失效时切游客身份继续录制；返回是否发生了降级。"""
+            if session.uid == 0:
+                return False
+            try:
+                new_uid = session.refresh_identity()
+            except Exception:
+                return False
+            if new_uid != 0:
+                return False
+            try:
+                session.degrade_to_guest()
+            except Exception as ce:
+                bus.log("warning",
+                        f"[{rt.vup}] 切换游客身份时重建凭证失败：{ce}",
+                        rt.room_id)
+            bus.log("warning",
+                    f"[{rt.vup}] {reason}，已切换游客身份继续录制；"
+                    f"请重新扫码或更新 SESSDATA", rt.room_id)
+            if on_auth_invalid is not None:
+                try:
+                    on_auth_invalid(reason)
+                except Exception:
+                    pass
+            return True
 
         # 视频直录：与弹幕 WS 并联的独立协程，始终启动；
         # 协程内部按「全局实时开关 + 房间动态开关」门控，未开启时零网络开销
@@ -235,6 +263,12 @@ async def record_room(rt: RoomRuntime, settings: Settings,
             if token is None or host_idx >= len(hosts):
                 # 熔断：上一轮全部节点秒踢（典型=在播数超出账号并发上限）
                 if hosts and fast_fails >= len(hosts):
+                    if _maybe_degrade("连续被 B 站节点秒踢，登录凭证可能已失效"):
+                        token, hosts, host_idx = None, [], 0
+                        retry, fast_fails = 0, 0
+                        rt.retries = 0
+                        bus.emit("room_state", rt.snapshot())
+                        continue
                     cool = 60 + random.randint(0, 30)
                     bus.log("warning",
                             f"[{rt.vup}] 全部 {len(hosts)} 节点均秒踢，"
@@ -423,6 +457,13 @@ async def record_room(rt: RoomRuntime, settings: Settings,
             if host_idx >= len(hosts):
                 token = None
             if auth_failed or lifetime < 15:
+                if auth_failed and _maybe_degrade("WS 认证被 B 站拒绝"):
+                    token, hosts, host_idx = None, [], 0
+                    retry, fast_fails = 0, 0
+                    rt.retries = 0
+                    bus.emit("room_state", rt.snapshot())
+                    await asyncio.sleep(2)
+                    continue
                 retry += 1
                 fast_fails += 1
                 rt.retries = retry

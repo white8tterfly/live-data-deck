@@ -21,9 +21,10 @@ if sys.platform == "win32":
     from ctypes import wintypes
 
 from . import autostart
+from .notify import MAIL_SECURITY_CHOICES
 
 _log = logging.getLogger("ldd.config")
-_SECRET_FIELDS = ("sessdata", "llm_api_key")
+_SECRET_FIELDS = ("sessdata", "llm_api_key", "mail_password")
 _ENC_PREFIX = "dpapi:v1:"
 
 # 打包成绿色版（PyInstaller 冻结）后：
@@ -52,9 +53,9 @@ _BOOL_FIELDS = ("record_sc", "record_gifts", "record_guards",
                 "video_enabled", "llm_auto_analyze", "auto_report",
                 "auto_animated_report", "auto_animated_mp4",
                 "clip_auto_clean", "clip_auto_danmaku",
-                "auto_update_idle")
+                "auto_update_idle", "mail_enabled")
 _INT_FIELDS = ("offline_poll_sec", "idle_stop_minutes",
-               "video_qn", "video_min_free_gb")
+               "video_qn", "video_min_free_gb", "mail_smtp_port")
 _STR_FIELDS = ("anon_salt", "data_dir", "records_subdir", "weak_subdir",
                "video_subdir", "video_dir", "log_dir", "report_dir",
                "animated_report_dir", "clip_dir_clean", "clip_dir_danmaku")
@@ -69,6 +70,9 @@ _TITLE_STR_FIELDS = ("title_include_keywords",)
 _SOURCE_STR_FIELDS = ("update_source",)
 # 界面字体可以是预设 ID 或本机文件路径，不能套目录名校验
 _FONT_STR_FIELDS = ("ui_font",)
+# 邮件通知配置：授权码同属敏感字段，随 _SECRET_FIELDS 加解密
+_MAIL_STR_FIELDS = ("mail_smtp_host", "mail_security", "mail_username",
+                    "mail_password", "mail_from", "mail_to")
 
 # 房间级可覆盖项（Target 中同名字段为 None = 跟随全局默认）。
 # 单一配置链：设置页全局开关=新房间默认值，房间管理可逐间覆盖，不另设第二套配置。
@@ -297,6 +301,15 @@ class Settings:
     llm_model: str = ""                  # 如 deepseek-chat / qwen-plus / qwen2.5:14b
     llm_mode: str = "A"                  # 默认分析模式 A/C
     llm_auto_analyze: bool = False       # 场次结束后自动解读（默认手动按钮触发）
+    # 邮件通知：登录失效等异常时提醒管理员；授权码仅存服务端并加密
+    mail_enabled: bool = False
+    mail_smtp_host: str = ""
+    mail_smtp_port: int = 465
+    mail_security: str = "ssl"           # ssl / starttls / none
+    mail_username: str = ""
+    mail_password: str = ""
+    mail_from: str = ""                  # 留空使用账号本身作为发件人
+    mail_to: str = ""                    # 多个收件人用逗号 / 分号 / 换行分隔
     # 调度
     offline_poll_sec: int = 45           # 未开播轮询间隔
     idle_stop_minutes: int = 0           # 全部关播 N 分钟后自动停止（0=不启用）
@@ -403,6 +416,8 @@ class Settings:
         d["llm_key_set"] = bool(self.llm_api_key.strip())
         d.pop("llm_api_key", None)
         d["llm_ready"] = self.llm_ready()
+        d["mail_password_set"] = bool(self.mail_password.strip())
+        d.pop("mail_password", None)
         d["data_dir_effective"] = str(self.data_path())
         d["video_dir_effective"] = str(self.video_path())
         d["log_dir_effective"] = str(self.log_path())
@@ -456,7 +471,7 @@ class SettingsStore:
                           *_HOOK_STR_FIELDS, *_LLM_STR_FIELDS,
                           *_TITLE_STR_FIELDS,
                           *_SOURCE_STR_FIELDS, *_FONT_STR_FIELDS,
-                          "sessdata"):
+                          *_MAIL_STR_FIELDS, "sessdata"):
                     if k in raw:
                         kwargs[k] = raw[k]
             except (json.JSONDecodeError, OSError):
@@ -593,6 +608,39 @@ class SettingsStore:
 
             s.ui_font = normalize_font_value(
                 patch["ui_font"], "界面字体", FONT_EXT)
+        # 邮件通知配置
+        if patch.get("mail_smtp_host") is not None:
+            s.mail_smtp_host = str(patch["mail_smtp_host"]).strip()
+        if patch.get("mail_security") is not None:
+            sec = str(patch["mail_security"]).strip().lower()
+            if sec not in MAIL_SECURITY_CHOICES:
+                raise ValueError(
+                    f"邮件加密方式无效，可选：{MAIL_SECURITY_CHOICES}")
+            s.mail_security = sec
+        if patch.get("mail_username") is not None:
+            s.mail_username = str(patch["mail_username"]).strip()
+        if patch.get("mail_from") is not None:
+            s.mail_from = str(patch["mail_from"]).strip()
+        if patch.get("mail_to") is not None:
+            s.mail_to = str(patch["mail_to"]).strip()
+        if patch.get("mail_password") is not None:
+            # 空串/纯空格=保持原授权码（与 SESSDATA 相同的交互约定）
+            val = str(patch["mail_password"]).strip()
+            if val:
+                s.mail_password = val
+        if not 1 <= s.mail_smtp_port <= 65535:
+            raise ValueError("SMTP 端口需在 1–65535 之间")
+        from .notify import (MailConfigError, is_valid_email,
+                             parse_recipients, validate_mail_config)
+        try:
+            if s.mail_to:
+                parse_recipients(s.mail_to)
+            if s.mail_from and not is_valid_email(s.mail_from):
+                raise MailConfigError("发件人邮箱格式不正确")
+            if s.mail_enabled:
+                validate_mail_config(s)
+        except MailConfigError as e:
+            raise ValueError(str(e))
         if s.llm_base_url and not re.match(r"^https?://", s.llm_base_url):
             raise ValueError("AI 接口地址必须以 http:// 或 https:// 开头")
         # 输出目录合法性：数据目录 + 视频/日志自定义目录（可能指向别的盘，必须可创建/可写）

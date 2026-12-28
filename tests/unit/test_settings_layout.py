@@ -9,7 +9,7 @@ INDEX = ROOT / "web" / "index.html"
 APP = ROOT / "web" / "app.js"
 ONBOARDING = ROOT / "web" / "onboarding.js"
 
-TABS = ["base", "record", "video", "ds", "ai", "theme", "animated", "about"]
+TABS = ["base", "record", "video", "ds", "ai", "mail", "theme", "animated", "about"]
 FIELD_PANELS = {
     "base": {"setSess", "setDataDir", "setLogDir", "swAutostart", "setUiFontFile"},
     "record": {
@@ -21,6 +21,10 @@ FIELD_PANELS = {
         "swClipAutoClean", "setClipDirClean", "swClipAutoDanmaku", "setClipDirDanmaku",
     },
     "ai": {"swLlmAuto", "setLlmBase", "setLlmKey", "setLlmModel"},
+    "mail": {
+        "swMailEnabled", "setMailHost", "setMailPort", "setMailSecurity",
+        "setMailUser", "setMailPwd", "setMailFrom", "setMailTo",
+    },
     "theme": {"swAutoReport", "setReportDir", "setReportHook"},
     "animated": {
         "swAutoAnimatedReport", "swAutoAnimatedMp4", "setAnimatedReportDir",

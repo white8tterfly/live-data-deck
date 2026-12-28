@@ -56,6 +56,32 @@ class LiveRoomSession:
         except Exception as e:
             raise RuntimeError(f"刷新签名凭证失败: {e}") from e
 
+    def refresh_identity(self) -> int:
+        """重新查询 nav 刷新登录身份 uid；SESSDATA 失效时 uid 归零（游客）。
+
+        返回刷新后的 uid。网络或接口异常时抛 RuntimeError，调用方保留旧身份继续重试。
+        """
+        try:
+            body = self.client.get(
+                "https://api.bilibili.com/x/web-interface/nav").json()
+        except Exception as e:
+            raise RuntimeError(f"刷新登录身份失败: {e}") from e
+        if body.get("code") != 0:
+            raise RuntimeError(f"刷新登录身份失败: code={body.get('code')}")
+        data = body.get("data") or {}
+        self.uid = int(data.get("mid") or 0) if data.get("isLogin") else 0
+        return self.uid
+
+    def degrade_to_guest(self) -> None:
+        """登录态失效后切到游客身份：移除 SESSDATA 并重建风控指纹与 wbi key。"""
+        self.sessdata = ""
+        try:
+            self.client.cookies.delete("SESSDATA")
+        except Exception:
+            pass
+        self.uid = 0
+        self.refresh_credentials()
+
     def get_ws_info(self) -> tuple[str, list[str]]:
         """wbi 签名 getDanmuInfo → (token, 全部候选 ws_url)。"""
         params = P.wbi_sign({"id": self.room_id, "type": 0}, self.wbi_key)

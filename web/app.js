@@ -3273,13 +3273,14 @@ document.addEventListener('keydown', (e) => {
 
 /* 设置 */
 /* 设置页子标签 */
-const SETTINGS_TABS = ['base', 'record', 'video', 'ds', 'ai', 'theme', 'animated', 'about'];
+const SETTINGS_TABS = ['base', 'record', 'video', 'ds', 'ai', 'mail', 'theme', 'animated', 'about'];
 const SETTINGS_TAB_HINT = {
   base: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
   record: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
   video: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
   ds: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒；预览不会写入后端',
   ai: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒',
+  mail: '本页修改统一保存：有改动时底部出现保存条，离开页面会提醒；测试发送不会自动保存',
   theme: '本页修改统一保存：自动报告与静态战报样式都在底部保存；预览不会写入后端',
   animated: '本页修改统一保存：自动报告与动态战报样式都在底部保存，不影响静态 PNG',
   about: '更新检查只访问 GitHub / Gitee 公开的版本信息；升级包必须通过 SHA256 校验才会安装',
@@ -3447,6 +3448,22 @@ function fillSettings() {
   $('#setLlmKey').placeholder = s.llm_key_set
     ? '已保存 Key，留空保存则保持不变' : '填写 API Key（仅存本机服务端，不回显）';
   $('#llmTestResult').textContent = '';
+  // 邮件通知
+  $('#swMailEnabled').checked = !!s.mail_enabled;
+  $('#setMailHost').value = s.mail_smtp_host || '';
+  $('#setMailPort').value = s.mail_smtp_port || 465;
+  const mailSecSel = $('#setMailSecurity');
+  const mailSecVal = ['ssl', 'starttls', 'none'].includes(s.mail_security) ? s.mail_security : 'ssl';
+  mailSecSel.value = mailSecVal;
+  $('#setMailUser').value = s.mail_username || '';
+  $('#setMailPwd').value = '';
+  $('#setMailFrom').value = s.mail_from || '';
+  $('#setMailTo').value = s.mail_to || '';
+  $('#mailPwdTag').textContent = s.mail_password_set ? '已保存' : '未配置';
+  $('#mailPwdTag').className = 'tag' + (s.mail_password_set ? ' ok' : '');
+  $('#setMailPwd').placeholder = s.mail_password_set
+    ? '已保存授权码，留空保存则保持不变' : '填写邮箱 SMTP 授权码（仅存服务端，不回显）';
+  $('#mailTestResult').textContent = '';
   setSettingsDirty(false);
 }
 
@@ -3547,7 +3564,9 @@ const SETTINGS_FIELDS = ['#setSess', '#setSalt', '#setUiFontFile', '#setDataDir'
   '#swVideoEnabled', '#setVideoQn', '#setVideoMinFree', '#setVideoDir',
   '#swClipAutoClean', '#setClipDirClean',
   '#swClipAutoDanmaku', '#setClipDirDanmaku',
-  '#swLlmAuto', '#setLlmBase', '#setLlmKey', '#setLlmModel'];
+  '#swLlmAuto', '#setLlmBase', '#setLlmKey', '#setLlmModel',
+  '#swMailEnabled', '#setMailHost', '#setMailPort', '#setMailSecurity',
+  '#setMailUser', '#setMailPwd', '#setMailFrom', '#setMailTo'];
 SETTINGS_FIELDS.forEach((sel) => {
   const el = $(sel);
   if (el) { el.addEventListener('change', () => setSettingsDirty(true));
@@ -3609,9 +3628,18 @@ function collectSettingsPatch() {
     llm_base_url: $('#setLlmBase').value.trim(),
     llm_model: $('#setLlmModel').value.trim(),
     llm_mode: llmMode,
+    mail_enabled: $('#swMailEnabled').checked,
+    mail_smtp_host: $('#setMailHost').value.trim(),
+    mail_smtp_port: Number($('#setMailPort').value) || 465,
+    mail_security: $('#setMailSecurity').value || 'ssl',
+    mail_username: $('#setMailUser').value.trim(),
+    mail_from: $('#setMailFrom').value.trim(),
+    mail_to: $('#setMailTo').value.trim(),
   };
   if (sess) patch.sessdata = sess;
   if (llmKey) patch.llm_api_key = llmKey;
+  const mailPwd = $('#setMailPwd').value.trim();
+  if (mailPwd) patch.mail_password = mailPwd;
   return patch;
 }
 
@@ -4435,6 +4463,36 @@ $('#llmPresets').addEventListener('click', (e) => {
   $('#setLlmModel').value = b.dataset.model;
   $('#llmTestResult').textContent = `已填充 ${b.textContent.trim()} 模板，本地 Ollama 的 Key 可随意填（如 ollama）`;
   setSettingsDirty(true);
+});
+
+$('#toggleMailPwd').addEventListener('click', () => {
+  const input = $('#setMailPwd');
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  $('#toggleMailPwd').textContent = show ? '隐藏' : '显示';
+});
+
+$('#btnTestMail').addEventListener('click', async () => {
+  const out = $('#mailTestResult');
+  const body = {
+    smtp_host: $('#setMailHost').value.trim(),
+    smtp_port: Number($('#setMailPort').value) || 465,
+    security: $('#setMailSecurity').value || 'ssl',
+    username: $('#setMailUser').value.trim(),
+    mail_from: $('#setMailFrom').value.trim(),
+    mail_to: $('#setMailTo').value.trim(),
+  };
+  const pwd = $('#setMailPwd').value.trim();
+  if (pwd) body.password = pwd;   // 留空则后端用已保存的授权码
+  out.textContent = '发送中…';
+  try {
+    const r = await api('/api/settings/test-mail', { method: 'POST', body });
+    if (r.ok) {
+      out.textContent = '✅ ' + (r.message || '测试邮件已发送');
+    } else {
+      out.textContent = '❌ ' + (r.message || '发送失败');
+    }
+  } catch (err) { out.textContent = '❌ ' + err.message; }
 });
 
 $('#btnTestLlm').addEventListener('click', async () => {

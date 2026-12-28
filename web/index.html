@@ -382,6 +382,7 @@
         <button type="button" class="st-tab" data-tab="video">视频与切片</button>
         <button type="button" class="st-tab" data-tab="ds">弹幕与字幕</button>
         <button type="button" class="st-tab" data-tab="ai">AI 解读</button>
+        <button type="button" class="st-tab" data-tab="mail">邮件通知</button>
         <button type="button" class="st-tab" data-tab="theme">静态战报</button>
         <button type="button" class="st-tab" data-tab="animated">动态战报</button>
         <button type="button" class="st-tab" data-tab="about">关于与更新</button>
@@ -842,6 +843,61 @@
           </div>
         </div>
       </div><!-- /settings-tabpanel：ai -->
+
+      <!-- 设置面板：邮件通知 -->
+      <div class="settings-tabpanel" data-panel="mail">
+        <div class="panel st-narrow">
+          <div class="panel-title">邮件通知 <span class="muted">登录失效提醒 · SMTP 发送</span></div>
+          <div class="switch-row"><div><div class="sw-title">启用邮件通知</div>
+            <div class="hint">开启后，B 站登录凭证失效时自动发一封提醒邮件；录制会自动降级为游客身份继续，不中断。同一失效周期只发一封，重新登录后重置</div></div>
+            <input type="checkbox" id="swMailEnabled"></div>
+          <div class="form-row">
+            <label>SMTP 服务器</label>
+            <input class="input" id="setMailHost" type="text" placeholder="如 smtp.qq.com / smtp.163.com">
+          </div>
+          <div class="form-row">
+            <label>端口</label>
+            <input class="input" id="setMailPort" type="number" min="1" max="65535" value="465" placeholder="465">
+            <div class="hint">SSL 常用 465，STARTTLS 常用 587，具体以邮箱服务商说明为准</div>
+          </div>
+          <div class="form-row">
+            <label>加密方式</label>
+            <select class="input" id="setMailSecurity">
+              <option value="ssl">SSL / TLS（推荐，端口 465）</option>
+              <option value="starttls">STARTTLS（端口 587）</option>
+              <option value="none">不加密（仅内网中继）</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>SMTP 账号</label>
+            <input class="input" id="setMailUser" type="text" autocomplete="off" placeholder="通常是完整邮箱地址，如 name@qq.com">
+          </div>
+          <div class="form-row">
+            <label>授权码 / 密码 <span class="tag" id="mailPwdTag">未配置</span></label>
+            <div class="input-with-action">
+              <input class="input" id="setMailPwd" type="password" autocomplete="off"
+                     placeholder="填写邮箱 SMTP 授权码（仅存服务端，不回显）">
+              <button class="btn btn-sm" id="toggleMailPwd" type="button">显示</button>
+            </div>
+            <div class="hint">QQ / 163 等邮箱需在邮箱设置中开启 SMTP 并生成授权码，不是网页登录密码</div>
+          </div>
+          <div class="form-row">
+            <label>发件人地址</label>
+            <input class="input" id="setMailFrom" type="text" placeholder="留空 = 使用 SMTP 账号本身">
+          </div>
+          <div class="form-row">
+            <label>收件人</label>
+            <input class="input" id="setMailTo" type="text" placeholder="多个收件人用逗号、分号或换行分隔">
+          </div>
+          <div class="form-row">
+            <button class="btn" id="btnTestMail" type="button">测试发送</button>
+            <span class="hint inline" id="mailTestResult"></span>
+          </div>
+          <div class="warn-box">
+            测试发送使用当前表单内容（授权码留空时用已保存值），不会自动保存；授权码仅保存在本机服务端 <code>config/settings.json</code>，不下发浏览器。登录失效时录制会自动切游客继续采集，邮件只负责提醒你尽快重新扫码。
+          </div>
+        </div>
+      </div><!-- /settings-tabpanel：mail -->
 
       <!-- 设置面板：战报 -->
       <div class="settings-tabpanel" data-panel="theme">
@@ -1435,5 +1491,5 @@
 <!-- 脚本同样带 ?v=N 防缓存，改对应 js 后把 N 加一 -->
 <script src="/onboarding.js?v=17"></script>
 <script src="/pulse-strip.js?v=11"></script>
-<script src="/app.js?v=142"></script>
+<script src="/app.js?v=143"></script>
 <script src="/animated-report-settings.js?v=16"></script>

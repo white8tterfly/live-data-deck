@@ -26,13 +26,17 @@ from . import protocol as P
 from .config import Settings, SettingsStore, Target, TargetStore
 from .events import EventBus
 from .models import RoomRuntime
+from .notify import LoginAlertNotifier
 from .room_task import record_room
+from .session import verify_sessdata
 from .startup import no_window_kwargs
 from .theme import ThemeStore
 
 SNAPSHOT_INTERVAL = 5
 START_STAGGER_SEC = 2.5     # 错峰启动，避免多房间同秒握手触发账号级风控
 WATCHDOG_POLL_SEC = 60
+LOGIN_CHECK_INTERVAL = 300  # 登录状态巡检间隔（秒）
+LOGIN_CHECK_DELAY = 5       # 服务启动后稍等再开始首次巡检
 _INVALID_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 AUTO_REPORT_SETTLE_SEC = 2   # 下播后稍等，确保最后几条写入与 WS 关闭完成再读文件
 REPORT_HOOK_TIMEOUT_SEC = 1800   # 战报后置命令最长执行 30 分钟，超时只告警
@@ -88,6 +92,9 @@ class RecorderManager:
         self._idle_task: asyncio.Task | None = None
         self._bg_stagger: set[asyncio.Task] = set()
         self._bg_reports: set[asyncio.Task] = set()
+        self._bg_alerts: set[asyncio.Task] = set()
+        self._login_watch_task: asyncio.Task | None = None
+        self.login_alert = LoginAlertNotifier()
         self._last_live_end = 0.0
         self.started_at = 0.0
 
@@ -104,6 +111,7 @@ class RecorderManager:
         for t in self.target_store.targets:
             self.runtimes[t.room_id] = self._make_rt(t)
         self._snapshot_task = asyncio.create_task(self._snapshot_loop())
+        self._login_watch_task = asyncio.create_task(self._login_watch_loop())
         if self.settings.auto_start and self.target_store.targets:
             asyncio.create_task(self._start_all())
             self.bus.log("info", "服务启动，自动开始录制已启用的房间")
@@ -115,6 +123,8 @@ class RecorderManager:
         await drain_auto_clips(self.bus)
         if self._snapshot_task:
             self._snapshot_task.cancel()
+        if self._login_watch_task:
+            self._login_watch_task.cancel()
         await self.bus.stop()
 
     def _make_rt(self, t: Target) -> RoomRuntime:
@@ -280,7 +290,8 @@ class RecorderManager:
                         video_enabled=lambda: self.settings.video_enabled,
                         title_keywords=lambda: self.settings.title_include_keywords,
                         on_live_end=self._schedule_auto_report,
-                        settings_provider=lambda: self.settings),
+                        settings_provider=lambda: self.settings,
+                        on_auth_invalid=self._schedule_login_alert),
             name=f"record-{room_id}")
         self.tasks[room_id] = task
         self.bus.emit("room_state", rt.snapshot())
@@ -604,8 +615,44 @@ class RecorderManager:
                     await self.stop_room(rid)
                     await asyncio.sleep(1)
                     await self.start_room(rid)
+            if s.effective_sessdata() != old_sess:
+                self.login_alert.reset_cycle(self.bus)
         self.bus.emit("state", self.snapshot())
         return s
+
+    # 登录状态巡检与告警
+    async def _login_watch_loop(self) -> None:
+        """定期检查 SESSDATA 是否有效；失效触发邮件告警，恢复后重置周期。"""
+        await asyncio.sleep(LOGIN_CHECK_DELAY)
+        while True:
+            await self._check_login_once()
+            await asyncio.sleep(LOGIN_CHECK_INTERVAL)
+
+    async def _check_login_once(self) -> None:
+        """执行一次登录状态检查；网络异常只记日志，不误判为失效。"""
+        sessdata = self.settings.effective_sessdata()
+        if not sessdata:
+            self.login_alert.reset_cycle(self.bus)
+            return
+        try:
+            result = await asyncio.to_thread(verify_sessdata, sessdata)
+        except Exception as e:
+            self.bus.log("warning",
+                         f"检查 B 站登录状态失败：{type(e).__name__}: "
+                         f"{str(e)[:80]}")
+            return
+        if result.get("ok"):
+            self.login_alert.reset_cycle(self.bus)
+        else:
+            reason = str(result.get("message") or "Cookie 未登录或已过期")
+            await self.login_alert.report_invalid(reason, self.settings, self.bus)
+
+    def _schedule_login_alert(self, reason: str) -> None:
+        """录制协程发现登录失效时调度告警任务，不阻塞重连流程。"""
+        task = asyncio.create_task(
+            self.login_alert.report_invalid(reason, self.settings, self.bus))
+        self._bg_alerts.add(task)
+        task.add_done_callback(self._bg_alerts.discard)
 
     # 空闲看门狗
     async def _idle_watchdog(self) -> None:

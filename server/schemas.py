@@ -110,3 +110,14 @@ class LlmTestIn(BaseModel):
     base_url: str = Field(min_length=1, max_length=300)
     api_key: str | None = None     # 留空则用已保存的 Key
     model: str = Field(min_length=1, max_length=120)
+
+
+class MailTestIn(BaseModel):
+    """测试邮件发送请求体；字段缺省或授权码留空时回退已保存配置。"""
+    smtp_host: str | None = None
+    smtp_port: int | None = None
+    security: str | None = None
+    username: str | None = None
+    password: str | None = None
+    mail_from: str | None = None
+    mail_to: str | None = None
