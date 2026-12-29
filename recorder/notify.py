@@ -6,12 +6,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import smtplib
 import time
 from datetime import datetime
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
+from pathlib import Path
 
 MAIL_SECURITY_CHOICES = ("ssl", "starttls", "none")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -140,6 +142,105 @@ def build_login_alert(settings, reason: str) -> tuple[str, str]:
         + (f"发件配置：{host}\n" if host else "")
     )
     return subject, body
+
+
+def build_live_alert(info: dict) -> tuple[str, str]:
+    """组装开播提醒邮件的标题与正文（不含任何凭证）。"""
+    name = str(info.get("anchor_name") or info.get("vup")
+               or info.get("room_id") or "主播")
+    room_id = info.get("room_id")
+    title = str(info.get("title") or "（无标题）")
+    start = str(info.get("live_start_str") or "").strip() or "刚刚"
+    url = f"https://live.bilibili.com/{room_id}"
+    subject = f"Live Data Deck 开播提醒：{name} 开播了"
+    body = (
+        f"{name} 开播了\n\n"
+        f"主播：{name}\n"
+        f"房间号：{room_id}\n"
+        f"直播标题：{title}\n"
+        f"开播时间：{start}\n"
+        f"直播间：{url}\n\n"
+        "此邮件由 Live Data Deck 按直播间「邮件提醒」设置自动发送，请勿直接回复。\n"
+    )
+    return subject, body
+
+
+def live_session_key(rt, session) -> str:
+    """取本场开播的去重键：优先当前场次文件名，其次开播时间字符串。"""
+    name = str(getattr(rt, "current_file", "") or "").strip()
+    if name:
+        return f"file:{name}"
+    start = str(getattr(session, "live_start_str", "") or "").strip()
+    if start and not start.startswith("0000-00-00"):
+        return f"live:{start}"
+    return ""
+
+
+class LiveMailNotifier:
+    """开播邮件提醒：按房间记录已提醒场次，同一场只发一封。
+
+    状态文件为数据目录下的 .live_mail_state.json；文件损坏或写入失败时
+    退回进程内去重，不影响开播提醒与录制流程。
+    """
+
+    def __init__(self, state_path: Path) -> None:
+        self._path = Path(state_path)
+        self._rooms: dict = self._load()
+
+    def _load(self) -> dict:
+        try:
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        rooms = raw.get("rooms") if isinstance(raw, dict) else None
+        return rooms if isinstance(rooms, dict) else {}
+
+    def _save(self) -> None:
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._path.with_name(self._path.name + ".tmp")
+            tmp.write_text(
+                json.dumps({"rooms": self._rooms}, ensure_ascii=False),
+                encoding="utf-8")
+            tmp.replace(self._path)
+        except OSError:
+            pass
+
+    def claim(self, room_id: int, key: str) -> bool:
+        """认领该房间该场次的开播提醒；同一场次重复调用返回 False。"""
+        if not key:
+            return False
+        prev = self._rooms.get(str(room_id))
+        if isinstance(prev, dict) and prev.get("key") == key:
+            return False
+        self._rooms[str(room_id)] = {"key": key, "notified_at": time.time()}
+        self._save()
+        return True
+
+    async def send_live_start(self, info: dict, settings, bus=None) -> bool:
+        """发送开播提醒邮件；失败只记日志并返回 False。"""
+        if not getattr(settings, "mail_enabled", False):
+            return False
+        subject, body = build_live_alert(info)
+        try:
+            result = await asyncio.to_thread(send_mail, settings, subject, body)
+        except MailConfigError as e:
+            if bus is not None:
+                bus.log("warning", f"开播提醒邮件未发送：{e}")
+            return False
+        except MailSendError as e:
+            if bus is not None:
+                bus.log("warning", f"开播提醒邮件发送失败：{e}")
+            return False
+        except Exception as e:
+            if bus is not None:
+                bus.log("warning",
+                        f"开播提醒邮件发送异常：{type(e).__name__}: {str(e)[:80]}")
+            return False
+        if bus is not None:
+            bus.log("info",
+                    f"已发送开播提醒邮件：{result.get('message', '')}")
+        return True
 
 
 class LoginAlertNotifier:

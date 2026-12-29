@@ -71,6 +71,50 @@ def test_linux_open_folder_without_desktop(monkeypatch, tmp_path):
 
 # 目标 CRUD
 
+@pytest.mark.tc("TC-LMR-I01")
+def test_target_mail_notify_persist_and_snapshot(client):
+    """房间邮件提醒开关可新增 / 更新、落盘并在运行态快照返回。"""
+    r = client.post("/api/targets",
+                    json={"room_id": 1901, "vup": "邮件主播",
+                          "mail_notify": True})
+    assert r.status_code == 201
+    assert r.json()["mail_notify"] is True
+
+    r2 = client.put("/api/targets/1901", json={"mail_notify": False})
+    assert r2.status_code == 200 and r2.json()["mail_notify"] is False
+
+    listing = client.get("/api/targets").json()["targets"]
+    item = [t for t in listing if t["room_id"] == 1901][0]
+    assert item["mail_notify"] is False
+    state = client.get("/api/state").json()
+    room = [x for x in state["rooms"] if x["room_id"] == 1901][0]
+    assert room["mail_notify"] is False
+
+
+@pytest.mark.tc("TC-LMR-I10")
+def test_settings_mail_ready_flag(client):
+    """默认无 SMTP 配置时 mail_ready 为 false。"""
+    settings = client.get("/api/state").json()["settings"]
+    assert settings["mail_ready"] is False
+
+
+@pytest.mark.tc("TC-LMR-E01")
+def test_target_store_defaults_mail_notify_for_old_config(tmp_path, monkeypatch):
+    """旧 targets.json 缺少 mail_notify 字段时默认关闭，不影响其他字段。"""
+    from recorder import config as config_mod
+
+    path = tmp_path / "targets.json"
+    path.write_text(
+        '{"targets": [{"room_id": 2001, "vup": "老主播", "enabled": true,'
+        ' "notify": true}]}',
+        encoding="utf-8")
+    monkeypatch.setattr(config_mod, "TARGETS_FILE", path)
+    store = config_mod.TargetStore()
+    t = store.get(2001)
+    assert t is not None
+    assert t.notify is True and t.mail_notify is False
+
+
 @pytest.mark.tc("TC-RM-B03")
 def test_add_target_ok_and_duplicate(client):
     """新增房间 201 并回显参数；同一房间号重复新增返回 400。"""

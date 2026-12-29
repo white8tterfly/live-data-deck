@@ -233,20 +233,25 @@
             <span>开播提醒</span>
             <input type="checkbox" id="addNotify">
           </label>
+          <label class="switch-line" title="该房间开播时发送邮件提醒（使用设置页「邮件通知」的 SMTP 配置，无需保持页面打开）">
+            <span>邮件提醒</span>
+            <input type="checkbox" id="addMailNotify">
+          </label>
           <button class="btn btn-primary" id="btnAddRoom"
-                  title="添加房间；勾选「弹幕启用」立即开始弹幕录制，勾选「视频」后在全局开关开启时随开播直录，勾选「开播提醒」后开播弹系统通知">添加房间</button>
+                  title="添加房间；勾选「弹幕启用」立即开始弹幕录制，勾选「视频」后在全局开关开启时随开播直录，勾选「开播提醒」后开播弹系统通知，勾选「邮件提醒」后开播发邮件">添加房间</button>
         </div>
       </div>
       <div class="panel">
         <div class="panel-title">录制目标 <span class="muted" id="roomCount"></span></div>
         <div class="table-scroll">
-        <table class="table" style="min-width:1080px">
+        <table class="table" style="min-width:1180px">
           <thead><tr>
             <th style="width:90px">状态</th><th style="width:130px">房间号</th>
             <th>名称 / 目录</th>
             <th style="width:90px" title="启用弹幕 WebSocket 数据录制（弹幕 / SC / 礼物 / 人气）">弹幕启用</th>
             <th style="width:96px" title="该房间的独立视频直录开关；红灯=视频录制中，蓝灯=待录，黄灯=全局开关未开">视频</th>
             <th style="width:96px" title="该房间开播时弹浏览器系统通知（需本页打开并允许通知权限）">开播提醒</th>
+            <th style="width:96px" title="该房间开播时发送邮件提醒（使用设置页「邮件通知」的 SMTP 配置）">邮件提醒</th>
             <th style="width:100px">弹幕数</th>
             <th style="width:96px" title="该房间专属录制设置：SC/礼物/房管处置存档、隐私打码、画质、AI 自动解读">房间设置</th>
             <th style="width:260px">操作</th>
@@ -849,7 +854,7 @@
         <div class="panel st-narrow">
           <div class="panel-title">邮件通知 <span class="muted">登录失效提醒 · SMTP 发送</span></div>
           <div class="switch-row"><div><div class="sw-title">启用邮件通知</div>
-            <div class="hint">开启后，B 站登录凭证失效时自动发一封提醒邮件；录制会自动降级为游客身份继续，不中断。同一失效周期只发一封，重新登录后重置</div></div>
+            <div class="hint">开启后，B 站登录凭证失效时自动发一封提醒邮件；录制会自动降级为游客身份继续，不中断。同一失效周期只发一封，重新登录后重置。各直播间的开播邮件提醒在「房间管理 → 邮件提醒」中单独勾选，共用这里的 SMTP 配置</div></div>
             <input type="checkbox" id="swMailEnabled"></div>
           <div class="form-row">
             <label>SMTP 服务器</label>
@@ -894,7 +899,7 @@
             <span class="hint inline" id="mailTestResult"></span>
           </div>
           <div class="warn-box">
-            测试发送使用当前表单内容（授权码留空时用已保存值），不会自动保存；授权码仅保存在本机服务端 <code>config/settings.json</code>，不下发浏览器。登录失效时录制会自动切游客继续采集，邮件只负责提醒你尽快重新扫码。
+            测试发送使用当前表单内容（授权码留空时用已保存值），不会自动保存；授权码仅保存在本机服务端 <code>config/settings.json</code>，不下发浏览器。登录失效时录制会自动切游客继续采集，邮件只负责提醒你尽快重新扫码；在「房间管理 → 邮件提醒」中勾选的直播间开播时也会用这里的配置发送提醒。
           </div>
         </div>
       </div><!-- /settings-tabpanel：mail -->
@@ -1491,5 +1496,5 @@
 <!-- 脚本同样带 ?v=N 防缓存，改对应 js 后把 N 加一 -->
 <script src="/onboarding.js?v=17"></script>
 <script src="/pulse-strip.js?v=11"></script>
-<script src="/app.js?v=143"></script>
+<script src="/app.js?v=144"></script>
 <script src="/animated-report-settings.js?v=16"></script>

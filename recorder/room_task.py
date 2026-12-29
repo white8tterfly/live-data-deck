@@ -64,6 +64,21 @@ def _effective_opts(rt: RoomRuntime, settings: Settings) -> dict:
     }
 
 
+def _notify_live_start(rt: RoomRuntime, session: LiveRoomSession,
+                       on_live_start: Callable[[RoomRuntime, LiveRoomSession], None]
+                       | None,
+                       bus: EventBus) -> None:
+    """确认开播并落盘后回调开播提醒；回调异常吞掉，不影响录制。"""
+    if on_live_start is None:
+        return
+    try:
+        on_live_start(rt, session)
+    except Exception as e:
+        bus.log("warning",
+                f"[{rt.vup}] 开播提醒回调失败：{type(e).__name__}: {e}",
+                rt.room_id)
+
+
 def _notify_live_end(rt: RoomRuntime,
                      on_live_end: Callable[[RoomRuntime, str], None] | None,
                      bus: EventBus) -> None:
@@ -90,7 +105,9 @@ async def record_room(rt: RoomRuntime, settings: Settings,
                       title_keywords: Callable[[], str] | None = None,
                       on_live_end: Callable[[RoomRuntime, str], None] | None = None,
                       settings_provider: Callable[[], Settings] | None = None,
-                      on_auth_invalid: Callable[[str], None] | None = None
+                      on_auth_invalid: Callable[[str], None] | None = None,
+                      on_live_start: Callable[[RoomRuntime, LiveRoomSession], None]
+                      | None = None
                       ) -> None:
     """录制一个房间，直到被 manager 取消。
 
@@ -103,6 +120,7 @@ async def record_room(rt: RoomRuntime, settings: Settings,
     on_live_end 在主播正常下播、当天录制文件收尾后调用（房间, 文件名），
     由管理器决定是否生成自动战报；手动停止与服务退出不触发。
     on_auth_invalid 在登录身份失效并降级游客时调用一次，由管理器发邮件提醒。
+    on_live_start 在确认开播并落盘后调用（房间, 会话），由管理器按直播间开关发开播邮件。
     """
     sessdata = settings.effective_sessdata()
     salt = settings.effective_salt()
@@ -201,6 +219,7 @@ async def record_room(rt: RoomRuntime, settings: Settings,
                     bus.log("info",
                             f"[{rt.vup}] *** 开播落盘 *** {rt.current_file}",
                             rt.room_id)
+                    _notify_live_start(rt, session, on_live_start, bus)
 
         retry = 0
         fast_fails = 0
@@ -334,7 +353,9 @@ async def record_room(rt: RoomRuntime, settings: Settings,
                             pass
                         # 能走到连接说明本场已通过标题门控，不再二次判定
                         rt.title_filtered = False
-                        storage.ensure_out_file(session, rt, records_dir)
+                        f = storage.ensure_out_file(session, rt, records_dir)
+                        if f:
+                            _notify_live_start(rt, session, on_live_start, bus)
                     rt.connected = True
                     rt.connected_at = time.time()
                     bus.emit("room_state", rt.snapshot())
@@ -412,12 +433,13 @@ async def record_room(rt: RoomRuntime, settings: Settings,
                                         _handle_message(
                                             sub_op, sub, session, rt, state,
                                             bus, records_dir, weak_dir,
-                                            salt, opts, on_live_end)
+                                            salt, opts, on_live_end,
+                                            on_live_start)
                                 elif op == 5:
                                     _handle_message(
                                         op, payload, session, rt, state,
                                         bus, records_dir, weak_dir, salt, opts,
-                                        on_live_end)
+                                        on_live_end, on_live_start)
                                 elif op == 8:
                                     reply = payload.decode(errors="replace")
                                     if '"code":0' not in reply:
@@ -570,7 +592,9 @@ def _record_audience(value: int, rt: RoomRuntime, bus: EventBus,
 def _handle_message(op: int, payload: bytes, session: LiveRoomSession,
                     rt: RoomRuntime, state: dict, bus: EventBus,
                     records_dir, weak_dir, salt: str, opts: dict,
-                    on_live_end: Callable[[RoomRuntime, str], None] | None = None
+                    on_live_end: Callable[[RoomRuntime, str], None] | None = None,
+                    on_live_start: Callable[[RoomRuntime, LiveRoomSession], None]
+                    | None = None
                     ) -> None:
     """处理一条 WS 业务消息：弹幕 / SC / 礼物 / 开播下播 / 房管处置，其余忽略。
 
@@ -761,6 +785,7 @@ def _handle_message(op: int, payload: bytes, session: LiveRoomSession,
         rt.live_start_str = session.live_start_str
         if f:
             bus.emit("room_state", rt.snapshot())
+            _notify_live_start(rt, session, on_live_start, bus)
 
     elif cmd == "PREPARING":
         rt.live_status = 0

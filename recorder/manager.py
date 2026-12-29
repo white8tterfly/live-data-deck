@@ -26,7 +26,7 @@ from . import protocol as P
 from .config import Settings, SettingsStore, Target, TargetStore
 from .events import EventBus
 from .models import RoomRuntime
-from .notify import LoginAlertNotifier
+from .notify import LiveMailNotifier, LoginAlertNotifier, live_session_key
 from .room_task import record_room
 from .session import verify_sessdata
 from .startup import no_window_kwargs
@@ -95,6 +95,8 @@ class RecorderManager:
         self._bg_alerts: set[asyncio.Task] = set()
         self._login_watch_task: asyncio.Task | None = None
         self.login_alert = LoginAlertNotifier()
+        self.live_mail = LiveMailNotifier(
+            self.settings.data_path() / ".live_mail_state.json")
         self._last_live_end = 0.0
         self.started_at = 0.0
 
@@ -131,6 +133,7 @@ class RecorderManager:
         rt = RoomRuntime(room_id=t.room_id, vup=t.vup, enabled=t.enabled)
         rt.record_video = t.record_video
         rt.notify = t.notify
+        rt.mail_notify = t.mail_notify
         self._apply_overrides(rt, t)
         return rt
 
@@ -158,18 +161,20 @@ class RecorderManager:
                          enabled: bool = True, persist: bool = True,
                          autostart: bool = True,
                          record_video: bool = False,
-                         notify: bool = False) -> Target:
+                         notify: bool = False,
+                         mail_notify: bool = False) -> Target:
         """新增一个房间，默认持久化并在启用时立即开录；房间已存在时抛 ValueError。"""
         if room_id in self.runtimes:
             raise ValueError(f"房间 {room_id} 已存在")
         if persist:
             t = self.target_store.add(room_id, vup, enabled,
                                       record_video=record_video,
-                                      notify=notify)
+                                      notify=notify,
+                                      mail_notify=mail_notify)
         else:
             t = Target(room_id=room_id, vup=vup or f"room_{room_id}",
                        enabled=enabled, record_video=record_video,
-                       notify=notify)
+                       notify=notify, mail_notify=mail_notify)
         self.runtimes[room_id] = self._make_rt(t)
         self.bus.log("info", f"已添加房间 {room_id}（{t.vup}）")
         if autostart and t.enabled:
@@ -214,11 +219,13 @@ class RecorderManager:
                             enabled: bool | None = None,
                             record_video: bool | None = None,
                             notify: bool | None = None,
+                            mail_notify: bool | None = None,
                             overrides: dict | None = None) -> Target:
         """更新房间配置；运行中的任务同步热更新（视频开关、事件开关等即时生效）。"""
         t = self.target_store.update(room_id, vup, enabled,
                                      record_video=record_video,
-                                     notify=notify, overrides=overrides)
+                                     notify=notify, mail_notify=mail_notify,
+                                     overrides=overrides)
         rt = self.runtimes.get(room_id)
         if rt:
             rt.vup = t.vup
@@ -246,6 +253,8 @@ class RecorderManager:
                         room_id)
             if notify is not None:
                 rt.notify = t.notify
+            if mail_notify is not None:
+                rt.mail_notify = t.mail_notify
             if overrides is not None:
                 # 弹幕事件类覆盖由 room_task 每条消息实时读取，立即生效；
                 # 画质在下次取流/重连生效；AI 自动解读在下一场结束判定时生效
@@ -291,7 +300,8 @@ class RecorderManager:
                         title_keywords=lambda: self.settings.title_include_keywords,
                         on_live_end=self._schedule_auto_report,
                         settings_provider=lambda: self.settings,
-                        on_auth_invalid=self._schedule_login_alert),
+                        on_auth_invalid=self._schedule_login_alert,
+                        on_live_start=self._schedule_live_mail),
             name=f"record-{room_id}")
         self.tasks[room_id] = task
         self.bus.emit("room_state", rt.snapshot())
@@ -651,6 +661,32 @@ class RecorderManager:
         """录制协程发现登录失效时调度告警任务，不阻塞重连流程。"""
         task = asyncio.create_task(
             self.login_alert.report_invalid(reason, self.settings, self.bus))
+        self._bg_alerts.add(task)
+        task.add_done_callback(self._bg_alerts.discard)
+
+    def _schedule_live_mail(self, rt: RoomRuntime, session) -> None:
+        """房间开播时按直播间邮件提醒开关调度发送，同一场只发一封。"""
+        if not rt.mail_notify:
+            return
+        key = live_session_key(rt, session)
+        if not key or not self.live_mail.claim(rt.room_id, key):
+            return
+        if not self.settings.mail_enabled or not self.settings.mail_ready():
+            self.bus.log(
+                "warning",
+                f"[{rt.vup}] 开播邮件提醒未发送：请在设置页「邮件通知」启用并补全 SMTP 配置",
+                rt.room_id)
+            return
+        info = {
+            "room_id": rt.room_id,
+            "vup": rt.vup,
+            "anchor_name": rt.anchor_name or rt.vup,
+            "title": rt.title,
+            "live_start_str": rt.live_start_str or getattr(
+                session, "live_start_str", ""),
+        }
+        task = asyncio.create_task(
+            self.live_mail.send_live_start(info, self.settings, self.bus))
         self._bg_alerts.add(task)
         task.add_done_callback(self._bg_alerts.discard)
 

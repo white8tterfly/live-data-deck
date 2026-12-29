@@ -562,6 +562,12 @@ function upsertRoom(rt) {
   if ($('#view-rooms').classList.contains('active')) renderRoomTable();
 }
 
+/* 邮件通知是否已启用且 SMTP 配置完整（供开播邮件提醒开关提示用） */
+function mailReadyNow() {
+  const s = state.settings || {};
+  return !!(s.mail_enabled && s.mail_ready);
+}
+
 /* 开播系统通知 */
 /* 申请系统通知权限；未授予时提示并返回 false */
 async function ensureNotifyPermission() {
@@ -725,6 +731,8 @@ function roomCard(r) {
       : '';
     const bellIcon = r.notify
       ? '<span class="rc-nflag" title="已订阅开播提醒（开播时弹系统通知）">🔔</span>' : '';
+    const mailIcon = r.mail_notify
+      ? '<span class="rc-nflag" title="已开启开播邮件提醒（开播时发送邮件）">✉</span>' : '';
     const displayName = (r.anchor_name || r.vup) + (r.title ? ` · ${r.title}` : '');
     return `
   <div class="room-card compact ${cls}">
@@ -733,7 +741,7 @@ function roomCard(r) {
       <span class="rc-name" title="${fmt.esc(displayName)}">${fmt.esc(r.anchor_name || r.vup)}</span>
       <span class="rc-room">${r.room_id}</span>
     </span>
-    <span class="rc-acts">${errIcon}${armIcon}${bellIcon}
+    <span class="rc-acts">${errIcon}${armIcon}${bellIcon}${mailIcon}
       <a class="rc-enter rc-ico-link" href="https://live.bilibili.com/${r.room_id}"
          target="_blank" rel="noopener" title="在 B 站新标签页打开该直播间">↗</a>
       ${r.running
@@ -889,7 +897,7 @@ function roomStructSig(r) {
     r.anchor_name || r.vup, r.room_id, r.title,
     r.current_file, r.retries ? 1 : 0,
     r.popularity_now ? 1 : 0, r.audience_now ? 1 : 0, r.last_error,
-    r.video_active, r.video_qn, r.record_video, r.notify,
+    r.video_active, r.video_qn, r.record_video, r.notify, r.mail_notify,
     (state.settings && state.settings.video_enabled) ? 1 : 0,
   ].join('|');
 }
@@ -1075,6 +1083,8 @@ function renderRoomTable() {
           data-video="${r.room_id}" title="${vTitle}"></span></td>
       <td title="该房间开播时弹浏览器系统通知（需本页面保持打开并允许通知权限）">
         <input type="checkbox" ${r.notify ? 'checked' : ''} data-notify="${r.room_id}"></td>
+      <td title="该房间开播时发送邮件提醒（使用设置页「邮件通知」的 SMTP 配置）">
+        <input type="checkbox" ${r.mail_notify ? 'checked' : ''} data-mailnotify="${r.room_id}"></td>
       <td>${fmt.n((r.counters || {}).danmaku)}</td>
       <td>${(() => {
         const n = roomOverrideCount(r);
@@ -1101,6 +1111,7 @@ $('#btnAddRoom').addEventListener('click', async () => {
   const vup = $('#addVup').value.trim();
   const enabled = $('#addEnabled').checked;
   const record_video = $('#addRecordVideo').checked;
+  const mail_notify = $('#addMailNotify').checked;
   let notify = $('#addNotify').checked;
   if (!room_id || room_id <= 0) return toast('请填写正确的直播间号', 'warn');
   try {
@@ -1110,14 +1121,17 @@ $('#btnAddRoom').addEventListener('click', async () => {
     }
     await api('/api/targets', {
       method: 'POST',
-      body: { room_id, vup, enabled, record_video, notify },
+      body: { room_id, vup, enabled, record_video, notify, mail_notify },
     });
     $('#addRoomId').value = ''; $('#addVup').value = '';
     $('#addRecordVideo').checked = false;
     $('#addNotify').checked = false;
+    $('#addMailNotify').checked = false;
     toast(`房间 ${room_id} 已添加${enabled ? '，弹幕录制已开始' : ''}`
       + (record_video ? '；已勾选该房间视频直录（全局开关开启时生效）' : '')
-      + (notify ? '；开播时将弹系统通知提醒' : ''), 'ok');
+      + (notify ? '；开播时将弹系统通知提醒' : '')
+      + (mail_notify ? (mailReadyNow()
+        ? '；开播时将发送邮件提醒' : '；已勾选邮件提醒，请先到设置页「邮件通知」启用并补全配置') : ''), 'ok');
     if (window.LDDOnboarding) LDDOnboarding.notifyRoomAdded();
   } catch (err) { toast(err.message, 'err'); }
 });
@@ -1147,6 +1161,7 @@ $('#roomTable').addEventListener('change', async (e) => {
   const cb = e.target.closest('[data-enabled]');
   const vb = e.target.closest('[data-video]');
   const nb = e.target.closest('[data-notify]');
+  const mb = e.target.closest('[data-mailnotify]');
   try {
     if (cb) {
       await api(`/api/targets/${cb.dataset.enabled}`,
@@ -1184,11 +1199,21 @@ $('#roomTable').addEventListener('change', async (e) => {
         ? '🔔 该房间开播时将弹出系统通知（需保持本页面打开）'
         : '已关闭该房间的开播提醒', 'ok', 3200);
     }
+    if (mb) {
+      await api(`/api/targets/${mb.dataset.mailnotify}`,
+        { method: 'PUT', body: { mail_notify: mb.checked } });
+      toast(mb.checked
+        ? (mailReadyNow()
+          ? '该房间开播时将发送邮件提醒'
+          : '已勾选开播邮件提醒，但邮件通知尚未启用或配置不完整，请到设置页「邮件通知」补全')
+        : '已关闭该房间的开播邮件提醒', mb.checked && !mailReadyNow() ? 'warn' : 'ok', 3600);
+    }
   } catch (err) {
     toast(err.message, 'err');
     if (cb) cb.checked = !cb.checked;
     if (vb) vb.checked = !vb.checked;
     if (nb) nb.checked = !nb.checked;
+    if (mb) mb.checked = !mb.checked;
   }
 });
 

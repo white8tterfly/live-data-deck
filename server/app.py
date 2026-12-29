@@ -594,6 +594,7 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
         return {"targets": [
             {"room_id": t.room_id, "vup": t.vup, "enabled": t.enabled,
              "record_video": t.record_video, "notify": t.notify,
+             "mail_notify": t.mail_notify,
              "added_at": t.added_at,
              "overrides": {
                  "record_sc": t.record_sc,
@@ -614,7 +615,8 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
         try:
             t = await mgr().add_target(
                 body.room_id, body.vup.strip(), body.enabled,
-                record_video=body.record_video, notify=body.notify)
+                record_video=body.record_video, notify=body.notify,
+                mail_notify=body.mail_notify)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         return _target_payload(t)
@@ -626,7 +628,7 @@ def create_app(*, access_host: str = "127.0.0.1") -> FastAPI:
             t = await mgr().update_target(
                 room_id, body.vup, body.enabled,
                 record_video=body.record_video, notify=body.notify,
-                overrides=body.overrides)
+                mail_notify=body.mail_notify, overrides=body.overrides)
         except KeyError as e:
             raise HTTPException(status_code=404, detail=str(e))
         except ValueError as e:

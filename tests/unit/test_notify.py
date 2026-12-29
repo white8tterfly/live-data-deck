@@ -428,3 +428,186 @@ def test_record_room_degrades_before_all_node_cooldown(tmp_path, monkeypatch):
     assert sess.degraded is True
     assert len(reasons) == 1
     assert not any("熔断冷却" in m for _, m in bus.logs)
+
+
+# 按直播间开播邮件提醒
+
+def test_live_mail_claim_dedup_and_persist(tmp_path):
+    """同一场次只认领一次；换场次重新认领；状态文件可跨实例恢复。"""
+    state = tmp_path / ".live_mail_state.json"
+    n = notify.LiveMailNotifier(state)
+    assert n.claim(100, "") is False
+    assert n.claim(100, "file:live_1.jsonl") is True
+    assert n.claim(100, "file:live_1.jsonl") is False
+    assert n.claim(100, "file:live_2.jsonl") is True
+
+    n2 = notify.LiveMailNotifier(state)
+    assert n2.claim(100, "file:live_2.jsonl") is False
+    assert n2.claim(100, "file:live_1.jsonl") is True
+
+
+def test_live_mail_corrupt_state_falls_back(tmp_path):
+    """状态文件损坏时回退空状态，不抛异常。"""
+    state = tmp_path / ".live_mail_state.json"
+    state.write_text("{bad json", encoding="utf-8")
+    n = notify.LiveMailNotifier(state)
+    assert n.claim(100, "file:live_a.jsonl") is True
+
+
+def test_live_session_key_prefers_file_and_skips_placeholder():
+    """场次键优先当前文件名，其次有效开播时间；占位时间视为无效。"""
+    rt = RoomRuntime(room_id=1, vup="v")
+    rt.current_file = "live_a.jsonl"
+    sess = type("S", (), {"live_start_str": "2026-12-29 20:00:00"})()
+    assert notify.live_session_key(rt, sess) == "file:live_a.jsonl"
+    rt.current_file = ""
+    assert notify.live_session_key(rt, sess) == "live:2026-12-29 20:00:00"
+    sess.live_start_str = "0000-00-00 00:00:00"
+    assert notify.live_session_key(rt, sess) == ""
+
+
+def test_build_live_alert_contains_fields():
+    """开播提醒邮件标题与正文包含主播、房间号、标题、开播时间与链接。"""
+    subject, body = notify.build_live_alert({
+        "room_id": 123, "vup": "主播甲", "anchor_name": "主播甲",
+        "title": "测试直播", "live_start_str": "2026-12-29 20:00:00"})
+    assert "主播甲" in subject and "开播提醒" in subject
+    for text in ("房间号：123", "直播标题：测试直播",
+                 "开播时间：2026-12-29 20:00:00",
+                 "https://live.bilibili.com/123"):
+        assert text in body
+
+
+def test_live_mail_send_skip_and_failure(tmp_path, monkeypatch):
+    """发送成功返回 True；未启用跳过；发送失败只记日志不抛出。"""
+    sent = []
+    monkeypatch.setattr(
+        notify, "send_mail",
+        lambda s, sub, body, **kw: sent.append((sub, body)) or {
+            "ok": True, "message": "已发送到 1 个收件人"})
+    n = notify.LiveMailNotifier(tmp_path / "state.json")
+    bus = _FakeBus()
+    info = {"room_id": 123, "anchor_name": "主播甲", "title": "测试",
+            "live_start_str": "2026-12-29 20:00:00"}
+    assert asyncio.run(n.send_live_start(info, _mail_settings(), bus)) is True
+    assert len(sent) == 1
+    assert asyncio.run(n.send_live_start(
+        info, _mail_settings(mail_enabled=False), bus)) is False
+    assert len(sent) == 1
+
+    def boom(*a, **kw):
+        raise MailSendError("连接失败")
+
+    monkeypatch.setattr(notify, "send_mail", boom)
+    assert asyncio.run(n.send_live_start(info, _mail_settings(), bus)) is False
+    assert any("发送失败" in m for _, m in bus.logs)
+
+
+def test_manager_live_mail_schedule_dedup_and_ready(manager, monkeypatch, tmp_path):
+    """房间开启邮件提醒且邮件就绪时发送一封，同场去重，下一场重新发送。"""
+    sent = []
+    monkeypatch.setattr(
+        notify, "send_mail",
+        lambda s, sub, body, **kw: sent.append((sub, body)) or {
+            "ok": True, "message": "已发送到 1 个收件人"})
+    manager.settings = _mail_settings()
+    manager.live_mail = notify.LiveMailNotifier(tmp_path / "live.json")
+    rt = RoomRuntime(room_id=100, vup="主播甲", notify=True)
+    rt.mail_notify = True
+    rt.anchor_name = "主播甲"
+    rt.title = "测试直播"
+    rt.live_start_str = "2026-12-29 20:00:00"
+    rt.current_file = "live_1.jsonl"
+    sess = type("S", (), {"live_start_str": rt.live_start_str})()
+
+    async def run_once():
+        manager._schedule_live_mail(rt, sess)
+        await asyncio.gather(*list(manager._bg_alerts))
+
+    asyncio.run(run_once())
+    asyncio.run(run_once())
+    assert len(sent) == 1
+
+    rt.current_file = "live_2.jsonl"
+    asyncio.run(run_once())
+    assert len(sent) == 2
+
+    rt.mail_notify = False
+    rt.current_file = "live_3.jsonl"
+    asyncio.run(run_once())
+    assert len(sent) == 2
+
+
+def test_manager_live_mail_skips_when_not_ready(manager, monkeypatch, tmp_path):
+    """邮件未启用或配置不完整时跳过发送，同一场只提示一次。"""
+    sent = []
+    monkeypatch.setattr(
+        notify, "send_mail",
+        lambda *a, **kw: sent.append(1) or {"ok": True, "message": ""})
+    manager.settings = _mail_settings(mail_enabled=False)
+    manager.live_mail = notify.LiveMailNotifier(tmp_path / "live.json")
+    manager.bus = _FakeBus()
+    rt = RoomRuntime(room_id=101, vup="主播甲")
+    rt.mail_notify = True
+    rt.current_file = "live_a.jsonl"
+    sess = type("S", (), {"live_start_str": ""})()
+
+    async def run_once():
+        manager._schedule_live_mail(rt, sess)
+        await asyncio.gather(*list(manager._bg_alerts))
+
+    asyncio.run(run_once())
+    asyncio.run(run_once())
+    assert sent == []
+    warns = [m for lv, m in manager.bus.logs if lv == "warning"
+             and "开播邮件提醒未发送" in m]
+    assert len(warns) == 1
+
+    manager.settings = _mail_settings(mail_smtp_host="")
+    rt.room_id = 102
+    rt.current_file = "live_b.jsonl"
+    asyncio.run(run_once())
+    assert sent == []
+
+
+def test_record_room_triggers_live_start_callback(tmp_path, monkeypatch):
+    """录制协程确认开播并落盘后触发 on_live_start 回调一次。"""
+    fake_session = _FakeSession(1, "SESS")
+    bus = _FakeBus()
+    called = []
+
+    def on_live_start(rt, sess):
+        called.append((rt.current_file, sess.room_id))
+        raise asyncio.CancelledError()
+
+    async def fake_video(*a, **kw):
+        return None
+
+    monkeypatch.setattr(room_task, "LiveRoomSession",
+                        lambda room_id, sessdata: fake_session)
+    monkeypatch.setattr(room_task, "video_supervise", fake_video)
+    monkeypatch.setattr(room_task.asyncio, "sleep", _no_sleep)
+
+    settings = Settings(data_dir=str(tmp_path), sessdata="SESS")
+    rt = RoomRuntime(room_id=1, vup="测试")
+    try:
+        asyncio.run(room_task.record_room(
+            rt, settings, bus, on_live_start=on_live_start))
+    except asyncio.CancelledError:
+        pass
+    assert len(called) == 1
+    assert called[0][0] and called[0][1] == 1
+
+
+def test_notify_live_start_swallows_callback_error():
+    """开播提醒回调异常只记警告，不影响录制主流程。"""
+    bus = _FakeBus()
+    rt = RoomRuntime(room_id=1, vup="测试")
+    sess = type("S", (), {"live_start_str": ""})()
+
+    def boom(*a):
+        raise RuntimeError("回调失败")
+
+    room_task._notify_live_start(rt, sess, boom, bus)
+    assert any("开播提醒回调失败" in m for _, m in bus.logs)
+    room_task._notify_live_start(rt, sess, None, bus)

@@ -47,7 +47,8 @@ class RoomRuntime:
 
     # 视频录制（附加功能；record_video 为该房间的独立开关，可在运行中动态切换）
     record_video: bool = False
-    notify: bool = False               # 开播提醒订阅（浏览器通知/邮件等通道共用）
+    notify: bool = False               # 开播提醒订阅（浏览器系统通知）
+    mail_notify: bool = False          # 开播邮件提醒（按直播间单独开关）
     # 房间级配置覆盖（None=跟随全局默认；与 config.Target 同名，ov_ 前缀避免与运行态混淆）
     ov_record_sc: bool | None = None
     ov_record_gifts: bool | None = None
@@ -236,6 +237,7 @@ class RoomRuntime:
                     "buckets": [dict(b) for b in self._ecg_buckets]},
             "record_video": self.record_video,
             "notify": self.notify,
+            "mail_notify": self.mail_notify,
             "video_active": self.video_active,
             "video_session": self.video_session,
             "video_file": self.video_file,

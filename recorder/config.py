@@ -408,6 +408,16 @@ class Settings:
                     and self.llm_api_key.strip()
                     and self.llm_model.strip())
 
+    def mail_ready(self) -> bool:
+        """邮件通知配置是否完整可用（不判断 mail_enabled 开关）。"""
+        from .notify import MailConfigError, validate_mail_config
+
+        try:
+            validate_mail_config(self)
+        except MailConfigError:
+            return False
+        return True
+
     def public_dict(self) -> dict:
         """给前端的视图：不回传 SESSDATA / LLM Key 明文。"""
         d = asdict(self)
@@ -418,6 +428,7 @@ class Settings:
         d["llm_ready"] = self.llm_ready()
         d["mail_password_set"] = bool(self.mail_password.strip())
         d.pop("mail_password", None)
+        d["mail_ready"] = self.mail_ready()
         d["data_dir_effective"] = str(self.data_path())
         d["video_dir_effective"] = str(self.video_path())
         d["log_dir_effective"] = str(self.log_path())
@@ -440,7 +451,8 @@ class Target:
     vup: str
     enabled: bool = True
     record_video: bool = False        # 该房间是否同时录制直播视频（默认关）
-    notify: bool = False              # 该房间开播时是否发送提醒（浏览器通知/邮件等通道）
+    notify: bool = False              # 该房间开播时是否发送浏览器系统通知
+    mail_notify: bool = False         # 该房间开播时是否发送邮件提醒（复用设置页 SMTP）
     # 房间级覆盖（None=跟随设置页全局默认）
     record_sc: bool | None = None
     record_gifts: bool | None = None
@@ -742,6 +754,7 @@ class TargetStore:
                     enabled=bool(item.get("enabled", True)),
                     record_video=bool(item.get("record_video", False)),
                     notify=bool(item.get("notify", False)),
+                    mail_notify=bool(item.get("mail_notify", False)),
                     added_at=float(item.get("added_at") or time.time()),
                 )
                 # 覆盖项做宽容解析：缺失/类型错误一律视为「跟随全局」
@@ -771,12 +784,14 @@ class TargetStore:
         return next((t for t in self.targets if t.room_id == room_id), None)
 
     def add(self, room_id: int, vup: str, enabled: bool = True,
-            record_video: bool = False, notify: bool = False) -> Target:
+            record_video: bool = False, notify: bool = False,
+            mail_notify: bool = False) -> Target:
         """新增一个目标；房间已存在时抛 ValueError。立即落盘。"""
         if self.get(room_id):
             raise ValueError(f"房间 {room_id} 已存在")
         t = Target(room_id=room_id, vup=vup or f"room_{room_id}",
-                   enabled=enabled, record_video=record_video, notify=notify)
+                   enabled=enabled, record_video=record_video, notify=notify,
+                   mail_notify=mail_notify)
         self.targets.append(t)
         self.save()
         return t
@@ -807,6 +822,7 @@ class TargetStore:
                enabled: bool | None = None,
                record_video: bool | None = None,
                notify: bool | None = None,
+               mail_notify: bool | None = None,
                overrides: dict | None = None) -> Target:
         """按传入字段局部更新目标；overrides 经 coerce_room_overrides 校验后写入。
 
@@ -823,6 +839,8 @@ class TargetStore:
             t.record_video = bool(record_video)
         if notify is not None:
             t.notify = bool(notify)
+        if mail_notify is not None:
+            t.mail_notify = bool(mail_notify)
         if overrides is not None:
             clean = coerce_room_overrides(overrides)
             for k, v in clean.items():
